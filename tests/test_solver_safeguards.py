@@ -40,10 +40,13 @@ class SolverSafeguardTests(unittest.TestCase):
             gamma_kn_m3=25.0,
         )
         opt = TopologyOptimiser3DCompliance(domain, volfrac=0.5, rmin_mm=150.0)
-        self.assertGreaterEqual(opt.rmin_mm, 1.5 * max(domain.dx, domain.dy, domain.dz))
+        char_spacing = (domain.dx * domain.dy * domain.dz) ** (1.0 / 3.0)
+        self.assertGreaterEqual(opt.rmin_mm, 1.5 * char_spacing)
         kernel = opt.filter_kernel
         cx, cy, cz = (n // 2 for n in kernel.shape)
         self.assertGreater(kernel[cx + 1, cy, cz], 0.0)
+        self.assertGreater(kernel[cx, cy + 1, cz], 0.0)
+        self.assertGreater(kernel[cx, cy, cz + 1], 0.0)
 
     def test_self_weight_sensitivity_contains_load_derivative(self):
         domain = make_domain()
