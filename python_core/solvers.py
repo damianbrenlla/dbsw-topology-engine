@@ -410,7 +410,7 @@ class TopologyOptimiser3DCompliance:
         finish = float(penal_final)
         step = float(penal_step)
         count = max(1, int(np.ceil((finish - start) / step)))
-        ramp_iters = max(1, int(0.75 * max(int(total_iterations) - 1, 1)))
+        ramp_iters = max(1, int(0.85 * max(int(total_iterations) - 1, 1)))
         progress = np.clip(float(iteration) / ramp_iters, 0.0, 1.0)
         stage_position = progress * count
         stage_index = min(int(np.floor(stage_position)), count - 1)
@@ -436,7 +436,7 @@ class TopologyOptimiser3DCompliance:
             return base.copy()
         modulus_scale = max(self.Emax - self.Emin, 1e-30)
         dimensionless_penalty = np.maximum(penalty, 0.0) / modulus_scale
-        penalty_factor = 1.0 / (1.0 + np.minimum(dimensionless_penalty, 1.0e6))
+        penalty_factor = 1.0 / (1.0 + dimensionless_penalty)
         combined = base * penalty_factor
         return self.filter_sensitivity(combined, density)
 
