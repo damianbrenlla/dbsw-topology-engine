@@ -90,6 +90,19 @@ class AdditionalAuditRegressionTests(unittest.TestCase):
             rtol=1e-10, atol=1e-10
         )
 
+    def test_no_tension_heuristic_preserves_negative_oc_sensitivity(self):
+        domain = make_domain()
+        opt = TopologyOptimiser3DCompliance(
+            domain, volfrac=0.9, penal_k=3.0, rmin_mm=200.0,
+            notension_weight=3.0,
+        )
+        base = -np.ones((domain.nx, domain.ny, domain.nz))
+        penalty = np.full_like(base, 1.0e9)
+        combined = opt.combine_notension_sensitivity(base, penalty, np.full_like(base, 0.9))
+        self.assertTrue(np.all(np.isfinite(combined)))
+        self.assertTrue(np.all(combined < 0.0))
+        self.assertTrue(np.all(combined > -1.0e-5))
+
     def test_unrestrained_rigid_body_model_fails_cleanly(self):
         domain = make_domain()
         domain.add_point_load([600.0, 100.0, 100.0], [1000.0, 0.0, 0.0])
