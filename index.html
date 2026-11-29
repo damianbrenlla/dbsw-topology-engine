@@ -561,7 +561,7 @@ These control the SIMP continuation schedule, filter size, update aggressiveness
 <option value="deflection_x">Displacement Map Ux</option>
 <option value="deflection_y">Displacement Map Uy</option>
 <option value="deflection_z">Displacement Map Uz</option>
-<option value="ec3_stress">Effective Stress Map</option>
+<option value="ec3_stress">Stress Map</option>
 </select>
 </div>
 <div id="stress_thresholds_div" class="control-group" style="margin-top: 4px; display: none;">
@@ -647,6 +647,7 @@ Toggle green reaction vectors and their kN labels at each support. Hover a vecto
 <div id="viewport">
 <div id="legend">
 <div id="legend-title">Field Map</div>
+<div id="legend-subtitle" style="font-size:0.66rem;color:#555555;line-height:1.3;"></div>
 <div class="legend-bar-container">
 <div id="legend-bar"></div>
 <div class="legend-labels">
@@ -1497,6 +1498,8 @@ actionsGroup.style.display = 'flex';
 currentVertices = data.data.vertices;
 currentFaces = data.data.faces;
 currentStressesMPa = data.data.stresses_mpa;
+// deflections_mm is a diagnostic/sag-style magnitude field only.
+// It must not be added as a render mode; displacement rendering remains component-wise.
 currentDeflectionsMM = data.data.deflections_mm || [];
 currentDispUxMM = data.data.deflections_ux_mm || [];
 currentDispUyMM = data.data.deflections_uy_mm || [];
@@ -1504,9 +1507,9 @@ currentDispUzMM = data.data.deflections_uz_mm || [];
 currentSigmaMaxTens = data.data.sigma_max_tens != null ? data.data.sigma_max_tens : Math.max(0.0, ...currentStressesMPa);
 currentSigmaMaxComp = data.data.sigma_max_comp != null ? data.data.sigma_max_comp : Math.min(0.0, ...currentStressesMPa);
 currentUMax = data.data.u_max || 0;
-currentUMaxX = data.data.u_max_x != null ? data.data.u_max_x : (currentDispUxMM.length ? Math.max(...currentDispUxMM.map(Math.abs)) : 0);
-currentUMaxY = data.data.u_max_y != null ? data.data.u_max_y : (currentDispUyMM.length ? Math.max(...currentDispUyMM.map(Math.abs)) : 0);
-currentUMaxZ = data.data.u_max_z != null ? data.data.u_max_z : (currentDispUzMM.length ? Math.max(...currentDispUzMM.map(Math.abs)) : 0);
+currentUMaxX = data.data.u_max_x != null ? data.data.u_max_x : maxAbs(currentDispUxMM);
+currentUMaxY = data.data.u_max_y != null ? data.data.u_max_y : maxAbs(currentDispUyMM);
+currentUMaxZ = data.data.u_max_z != null ? data.data.u_max_z : maxAbs(currentDispUzMM);
 currentFk = data.data.f_k || 30.0;
 currentReactions = data.data.reactions || null;
 
@@ -1556,8 +1559,11 @@ var thrInfo = (data.data.thresholded_compliance != null)
 ? " | C(0/1 design) " + Number(data.data.thresholded_compliance).toExponential(2) +
 " at V=" + (100 * Number(data.data.thresholded_volume_fraction)).toFixed(1) + "%"
 : "";
+var displacementSummary = " | Max |Ux| " + formatMM(currentUMaxX) +
+" · Max |Uy| " + formatMM(currentUMaxY) +
+" · Max |Uz| " + formatMM(currentUMaxZ);
 status.innerText = "Optimisation complete in " + (data.data.solve_time_s || "?") + "s [" +
-(data.data.material_name || "") + "]" + filterInfo + convInfo + thrInfo + ". Rendering...";
+(data.data.material_name || "") + "]" + filterInfo + convInfo + thrInfo + displacementSummary + ". Rendering...";
 toggleRenderModeUI();
 reRenderMesh();
 updateReactionVisuals();
@@ -1965,6 +1971,16 @@ function formatMM(val) {
 return format2DP(val) + " mm";
 }
 
+function maxAbs(values) {
+if (!Array.isArray(values) || values.length === 0) return 0;
+var max = 0;
+for (var i = 0; i < values.length; i++) {
+var magnitude = Math.abs(Number(values[i]) || 0);
+if (magnitude > max) max = magnitude;
+}
+return max;
+}
+
 function isDisplacementMode(mode) {
 return mode === 'deflection_x' || mode === 'deflection_y' || mode === 'deflection_z';
 }
@@ -1987,6 +2003,8 @@ var legendTitle = document.getElementById('legend-title');
 if (isDisplacementMode(mode)) {
 var field = getDisplacementField(mode);
 var uMax = Math.max(Math.abs(Number(field.maxAbs) || 0), 1e-6);
+var legendSubtitle = document.getElementById('legend-subtitle');
+if (legendSubtitle) legendSubtitle.innerText = '';
 legendTitle.innerText = "Max |" + field.axis + "|";
 document.getElementById('lbl-100').innerText = uMax.toFixed(1) + " mm";
 document.getElementById('lbl-075').innerText = (uMax * 0.75).toFixed(1) + " mm";
@@ -1996,7 +2014,13 @@ document.getElementById('lbl-000').innerText = "0.0 mm";
 } else {
 var activeMaxComp = -Math.abs(parseFloat(document.getElementById('stress_comp_slider').value) || Math.abs(currentSigmaMaxComp));
 var activeMaxTens = parseFloat(document.getElementById('stress_tens_slider').value) || currentSigmaMaxTens;
-legendTitle.innerText = "Effective Stress Map (MPa)";
+var materialType = document.getElementById('mat_type').value;
+var stressMeasure = (materialType === 'steel' || materialType === 'generic')
+? 'von Mises (signed)'
+: 'principal';
+var legendSubtitle = document.getElementById('legend-subtitle');
+if (legendSubtitle) legendSubtitle.innerText = stressMeasure;
+legendTitle.innerText = "Stress Map (MPa)";
 document.getElementById('lbl-100').innerText = "+" + activeMaxTens.toFixed(2) + " MPa";
 document.getElementById('lbl-075').innerText = "+" + (activeMaxTens * 0.50).toFixed(2) + " MPa";
 document.getElementById('lbl-050').innerText = "0.00 MPa";
