@@ -186,7 +186,18 @@ class TopologyOptimiser3DCompliance:
 
         U_elem = U[self.edof_vec]  # (Nelem, 24) in mm
         strains = U_elem @ B_0.T  # (Nelem, 6)
-        raw_stresses = strains @ self.D_mat.T  # (Nelem, 6) in MPa
+        raw_stresses = strains @ self.D_mat.T  # full-density constitutive stress (MPa)
+
+        # The FE equilibrium model uses the SIMP effective constitutive tensor
+        # E_eff(x) D, so its consistent homogenised Cauchy stress is
+        # E_eff(x) D epsilon. Do not report the full-density D epsilon in
+        # grey/void elements: that would overstate the stress carried by the
+        # ersatz material and make the contour inconsistent with K(x).
+        x_flat = np.asarray(self.x, dtype=float).reshape(-1)
+        E_factor = (self.Emin / self.Emax) + (x_flat ** self.penal_k) * (
+            1.0 - self.Emin / self.Emax
+        )
+        raw_stresses *= E_factor[:, np.newaxis]
 
         elem_stresses_mpa = np.zeros(self.domain.n_elems)
 
@@ -456,48 +467,95 @@ class TopologyOptimiser3DCompliance:
         return penalty
 
     def assemble_and_solve_static(self, x, include_self_weight=False):
-        ndof = self.domain.ndof
-        x_flat = x.flatten()
+        """Assemble and solve linear static equilibrium with verified convergence.
 
+        CG is attempted first with diagonal preconditioning. A direct sparse
+        solve is used as a fallback, but neither route is accepted unless the
+        displacement and free-DOF residuals are finite and satisfy tolerance.
+        """
+        ndof = self.domain.ndof
+        x = np.asarray(x, dtype=float)
+        if x.shape != (self.domain.nx, self.domain.ny, self.domain.nz):
+            raise ValueError("Density field shape does not match the finite-element domain.")
+        if not np.all(np.isfinite(x)) or np.any(x < 0.0) or np.any(x > 1.0):
+            raise ValueError("Density field must contain finite values between 0 and 1.")
+
+        x_flat = x.reshape(-1)
         E_factor = (self.Emin / self.Emax) + (x_flat**self.penal_k) * (
             1.0 - (self.Emin / self.Emax)
         )
-        sK = (
-            self.KE.flatten()[np.newaxis, :] * E_factor[:, np.newaxis]
-        ).flatten()
-
+        sK = (self.KE.flatten()[np.newaxis, :] * E_factor[:, np.newaxis]).flatten()
         K = sp.coo_matrix((sK, (self.iK, self.jK)), shape=(ndof, ndof)).tocsr()
 
         F = self.domain.F.copy()
         if include_self_weight:
             F = F + self.compute_self_weight_vector(x)
 
-        fixed = np.unique(self.domain.fixed_dofs)
+        fixed = np.unique(self.domain.fixed_dofs).astype(int)
+        if np.any(fixed < 0) or np.any(fixed >= ndof):
+            raise ValueError("Support definition contains an invalid degree of freedom.")
         free = np.setdiff1d(np.arange(ndof), fixed)
+        U = np.zeros(ndof, dtype=float)
+        if free.size == 0:
+            return U, K, free
 
-        K_free = K[free, :][:, free]
+        K_free = K[free, :][:, free].tocsr()
         F_free = F[free]
+        if not np.all(np.isfinite(F_free)):
+            raise RuntimeError("Static solver received non-finite applied loads.")
 
         diag_K = K_free.diagonal()
-        diag_K[diag_K == 0] = 1.0
-        M = sp.coo_matrix(
-            (1.0 / diag_K, (np.arange(len(free)), np.arange(len(free))))
-        ).tocsr()
+        if np.any(~np.isfinite(diag_K)) or np.any(diag_K <= 0.0):
+            raise RuntimeError("The free-DOF stiffness matrix has a non-positive or non-finite diagonal; check supports, mesh and material properties.")
+        M = sp.diags(1.0 / diag_K, format="csr")
+
+        force_scale = max(float(np.linalg.norm(F_free)), 1.0)
+        accepted_tolerance = 5.0e-5
+        solver_message = None
 
         try:
-            u_free, info = cg(
-                K_free, F_free, M=M, maxiter=3000, rtol=1e-5, atol=1e-8
+            try:
+                u_free, info = cg(
+                    K_free, F_free, M=M, maxiter=5000, rtol=1e-8, atol=1e-10
+                )
+            except TypeError:
+                u_free, info = cg(
+                    K_free, F_free, M=M, maxiter=5000, tol=1e-8, atol=1e-10
+                )
+            cg_ok = (
+                info == 0
+                and np.all(np.isfinite(u_free))
+                and float(np.linalg.norm(K_free @ u_free - F_free)) / force_scale <= accepted_tolerance
             )
-        except TypeError:
-            u_free, info = cg(
-                K_free, F_free, M=M, maxiter=3000, tol=1e-5, atol=1e-8
+        except Exception as exc:
+            cg_ok = False
+            solver_message = str(exc)
+
+        if not cg_ok:
+            try:
+                import warnings
+                from scipy.sparse.linalg import MatrixRankWarning
+                with warnings.catch_warnings():
+                    warnings.simplefilter("error", MatrixRankWarning)
+                    u_free = spsolve(K_free, F_free)
+            except Exception as exc:
+                detail = f" CG: {solver_message}." if solver_message else ""
+                raise RuntimeError(
+                    "Constrained stiffness system failed: iterative solve did not converge "
+                    f"and direct sparse solve failed ({exc}). Check for a mechanism, "
+                    "insufficient restraints, disconnected material or severe ill-conditioning.{detail}"
+                ) from exc
+
+        if not np.all(np.isfinite(u_free)):
+            raise RuntimeError("Static solver produced non-finite displacements; check model stability and conditioning.")
+        residual_ratio = float(np.linalg.norm(K_free @ u_free - F_free)) / force_scale
+        if not np.isfinite(residual_ratio) or residual_ratio > accepted_tolerance:
+            raise RuntimeError(
+                "Static solver failed its free-DOF equilibrium check "
+                f"(relative residual {residual_ratio:.3e}, limit {accepted_tolerance:.1e}). "
+                "Check supports, connectivity and mesh conditioning."
             )
 
-        if info != 0:
-            print(f"[Solver Warning]: SciPy CG solver failed to converge (info={info}). Falling back to spsolve direct solver.")
-            u_free = spsolve(K_free, F_free)
-
-        U = np.zeros(ndof)
         U[free] = u_free
         return U, K, free
 
