@@ -225,5 +225,46 @@ class ReferenceComplianceTests(unittest.TestCase):
         self.assertTrue(np.isfinite(C_sw))
 
 
+    def test_high_volume_fraction_optimisation_retains_volume_and_stable_deflection(self):
+        domain = self._cantilever_domain(nx=8, ny=2, nz=2)
+        opt = TopologyOptimiser3DCompliance(
+            domain, volfrac=0.9, penal_k=1.0, rmin_mm=80.0,
+            notension_weight=0.0,
+        )
+        opt.x[:] = 0.9
+
+        U_solid, _, _ = opt.assemble_and_solve_static(
+            np.ones_like(opt.x), include_self_weight=False
+        )
+        solid_tip_deflection = float(np.max(np.abs(U_solid)))
+
+        for i in range(12):
+            opt.penal_k = opt.continuation_penalisation(i, 12, 1.0, 3.0, 0.5)
+            U, _, _ = opt.assemble_and_solve_static(
+                opt.x, include_self_weight=False
+            )
+            dc = opt.compute_compliance_sensitivity(
+                U, opt.x, include_self_weight=False
+            )
+            dc_filtered = opt.filter_sensitivity(dc, opt.x)
+            opt.x = opt.optimality_criteria_update(
+                dc_filtered, move_limit=0.2
+            )
+
+        mean_density = float(np.mean(opt.x))
+        low_density_fraction = float(np.mean(opt.x < 0.5))
+        U_final, _, _ = opt.assemble_and_solve_static(
+            opt.x, include_self_weight=False
+        )
+        final_max_displacement = float(np.max(np.abs(U_final)))
+
+        self.assertAlmostEqual(mean_density, 0.9, delta=1e-3)
+        # With rho in [0.001, 1], a 90% mean density cannot contain
+        # anything close to half the design domain below the 0.5 isosurface.
+        self.assertLessEqual(low_density_fraction, 0.21)
+        self.assertTrue(np.isfinite(final_max_displacement))
+        self.assertLess(final_max_displacement, 10.0 * solid_tip_deflection)
+
+
 if __name__ == "__main__":
     unittest.main()
