@@ -225,21 +225,15 @@ for ls in line_supports:
     domain.add_line_support(p1, p2, dofs=ls.get("dofs", "xyz"))
 
 # --- Loading Conditions ---
-load_preset = payload.get("load_preset", "custom")
-
-if load_preset == "top_udl":
-    domain.add_patch_load(
-        x_bounds=[0.0, domain.Lx], y_bounds=[0.0, domain.Ly],
-        z_bounds=[domain.Lz - domain.dz, domain.Lz],
-        total_load_xyz=[0.0, 0.0, -100000.0],
-    )
-else:
-    for ld in payload.get("loads", []):
-        px, py, pz = float(ld["x"]), float(ld["y"]), float(ld["z"])
-        fx = float(ld.get("Fx", 0.0)) * 1000.0
-        fy = float(ld.get("Fy", 0.0)) * 1000.0
-        fz = float(ld.get("Fz", -100.0)) * 1000.0
-        domain.add_point_load([px, py, pz], [fx, fy, fz])
+# The editable load table is the single source of truth for every preset.
+# Presets populate that table in the UI; never replace its contents here
+# with a hidden hard-coded load, otherwise manual edits are silently ignored.
+for ld in payload.get("loads", []):
+    px, py, pz = float(ld["x"]), float(ld["y"]), float(ld["z"])
+    fx = float(ld.get("Fx", 0.0)) * 1000.0
+    fy = float(ld.get("Fy", 0.0)) * 1000.0
+    fz = float(ld.get("Fz", 0.0)) * 1000.0
+    domain.add_point_load([px, py, pz], [fx, fy, fz])
 
 # --- Optimiser Setup ---
 volfrac = float(payload.get("volfrac", 0.20))
