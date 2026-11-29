@@ -89,7 +89,7 @@ from scipy.ndimage import label
 import numpy as np
 import json
 import time
-from core.isosurface import extract_isosurface_mesh, trilinear_nodal, display_iso_level, OFFSET, sample_solid_weighted
+from core.isosurface import extract_isosurface_mesh, display_iso_level, sample_solid_weighted, solid_node_mask, sample_nodal_solid_weighted
 
         `);
 
@@ -310,8 +310,7 @@ iso_level = display_iso_level(opt.x, volfrac)
 thr_compliance, thr_volume = opt.thresholded_compliance(iso_level, include_self_weight=include_self_weight)
 _F_final = domain.F + (opt.compute_self_weight_vector(opt.x) if include_self_weight else 0.0)
 final_compliance = float(_F_final @ U_final)
-_ch = opt.history["change"]
-converged = bool(len(_ch) >= 10 and max(_ch[-5:]) < 0.01)
+converged = opt.has_converged()
 
 verts, verts_mm, faces = extract_isosurface_mesh(
     opt.x, domain.passive_mask, domain.dx, domain.dy, domain.dz,
@@ -329,45 +328,39 @@ stress_grid_3d = elem_stresses_mpa.reshape((domain.nx, domain.ny, domain.nz))
 # Nodal displacement field (nx+1, ny+1, nz+1) — full vectors [Ux, Uy, Uz] in mm
 U_nodes, disp_mags = opt.recover_nodal_displacements(U_final)
 
-# True FE nodal component maxima. These are taken directly from the solved
-# displacement vector, not from the extracted surface, so each render mode
-# reports the actual maximum translational DOF in the requested direction.
-u_nodal_max_x = float(np.max(np.abs(U_nodes[:, 0])))
-u_nodal_max_y = float(np.max(np.abs(U_nodes[:, 1])))
-u_nodal_max_z = float(np.max(np.abs(U_nodes[:, 2])))
-u_nodal_max = float(np.max(disp_mags))
+# Displacement statistics and colours use MATERIAL nodes only: nodes that touch
+# no element at or above the display iso level hold no visible material. They
+# are carried by the ersatz stiffness alone and, with self-weight on, sag far
+# more than the real structure, which previously stretched the colour scale
+# (legend maximum up to ~1.9x the largest material displacement in tests) and
+# washed out the displayed surface. All-node maxima are still reported below
+# for diagnostics.
+node_mask = solid_node_mask(opt.x, iso_level)
+u_all_max_x = float(np.max(np.abs(U_nodes[:, 0])))
+u_all_max_y = float(np.max(np.abs(U_nodes[:, 1])))
+u_all_max_z = float(np.max(np.abs(U_nodes[:, 2])))
+u_all_max = float(np.max(disp_mags))
+mask_flat = node_mask.reshape(-1)
+if not np.any(mask_flat):
+    mask_flat = np.ones_like(mask_flat, dtype=bool)
+u_nodal_max_x = float(np.max(np.abs(U_nodes[mask_flat, 0])))
+u_nodal_max_y = float(np.max(np.abs(U_nodes[mask_flat, 1])))
+u_nodal_max_z = float(np.max(np.abs(U_nodes[mask_flat, 2])))
+u_nodal_max = float(np.max(disp_mags[mask_flat]))
 
 nx, ny, nz = domain.nx, domain.ny, domain.nz
 Ux_grid = U_nodes[:, 0].reshape((nx + 1, ny + 1, nz + 1))
 Uy_grid = U_nodes[:, 1].reshape((nx + 1, ny + 1, nz + 1))
 Uz_grid = U_nodes[:, 2].reshape((nx + 1, ny + 1, nz + 1))
-mag_grid = disp_mags.reshape((nx + 1, ny + 1, nz + 1))
-
-def _trilinear(grid, q):
-    return trilinear_nodal(grid, q, nx, ny, nz)
 
 vertex_stresses_mpa = sample_solid_weighted(stress_grid_3d, opt.x, verts).tolist()
-vertex_ux_mm = []
-vertex_uy_mm = []
-vertex_uz_mm = []
-vertex_deflections_mm = []
-for v in verts:
-    # marching_cubes operates on the one-cell padded density grid; padded index p is
-    # nodal-grid coordinate p - 0.5 (element centres sit half a cell inside the nodes).
-    q = np.asarray(v, dtype=float) - OFFSET
-
-    # Stress remains element-centred and is sampled from the padded element field.
-    pass
-
-    ux_i = float(_trilinear(Ux_grid, q))
-    uy_i = float(_trilinear(Uy_grid, q))
-    uz_i = float(_trilinear(Uz_grid, q))
-    vertex_ux_mm.append(ux_i)
-    vertex_uy_mm.append(uy_i)
-    vertex_uz_mm.append(uz_i)
-    vertex_deflections_mm.append(float(np.sqrt(ux_i**2 + uy_i**2 + uz_i**2)))
-
-
+_ux = sample_nodal_solid_weighted(Ux_grid, node_mask, verts)
+_uy = sample_nodal_solid_weighted(Uy_grid, node_mask, verts)
+_uz = sample_nodal_solid_weighted(Uz_grid, node_mask, verts)
+vertex_ux_mm = _ux.tolist()
+vertex_uy_mm = _uy.tolist()
+vertex_uz_mm = _uz.tolist()
+vertex_deflections_mm = np.sqrt(_ux**2 + _uy**2 + _uz**2).tolist()
 
 x_flat = opt.x.flatten()
 # Only elements that are genuinely solid (>0.5) contribute to reported peaks.
@@ -413,6 +406,11 @@ json.dumps({
     "u_nodal_max_y": u_nodal_max_y,
     "u_nodal_max_z": u_nodal_max_z,
     "u_nodal_max": u_nodal_max,
+    "u_all_nodes_max": u_all_max,
+    "u_all_nodes_max_x": u_all_max_x,
+    "u_all_nodes_max_y": u_all_max_y,
+    "u_all_nodes_max_z": u_all_max_z,
+    "mean_change_history": opt.history["mean_change"],
     "f_k": mat_props["f_k"],
     "f_d": mat_props["f_d"],
     "material_name": mat_props["material_name"],
