@@ -606,6 +606,12 @@ Toggle green reaction vectors and their kN labels at each support. Hover a vecto
 <option value="nodal">Nodal reactions</option>
 </select>
 </div>
+<div id="reaction-summary" class="control-group" style="display: none; margin-top: 4px; padding: 7px 8px; background: #f9f9f9; border: 1px solid #e5e5e5; font-size: 0.68rem; line-height: 1.45;">
+<div style="font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 3px;">Global Equilibrium</div>
+<div id="reaction-summary-load">Applied: —</div>
+<div id="reaction-summary-reaction">Reaction: —</div>
+<div id="reaction-summary-residual">Residual: —</div>
+</div>
 <hr>
 <div class="section-header">Interactive 3D Section Cut-Planes</div>
 <div class="control-group">
@@ -1851,8 +1857,30 @@ reactionArrows.push(arrow);
 return { origin: origin, mag: mag, arrow: arrow };
 }
 
+function formatReactionVectorN(v) {
+v = v || [0, 0, 0];
+return "Fx " + (v[0] / 1000).toFixed(2) + " kN, Fy " + (v[1] / 1000).toFixed(2) + " kN, Fz " + (v[2] / 1000).toFixed(2) + " kN";
+}
+
+function updateReactionSummary() {
+var box = document.getElementById('reaction-summary');
+if (!box) return;
+if (!currentReactions) {
+box.style.display = 'none';
+return;
+}
+var applied = currentReactions.global_applied_N || [0, 0, 0];
+var reaction = currentReactions.global_reaction_N || [0, 0, 0];
+var residual = currentReactions.equilibrium_residual_N || [0, 0, 0];
+box.style.display = 'block';
+document.getElementById('reaction-summary-load').innerText = 'Applied: ' + formatReactionVectorN(applied);
+document.getElementById('reaction-summary-reaction').innerText = 'Reaction: ' + formatReactionVectorN(reaction);
+document.getElementById('reaction-summary-residual').innerText = 'Residual: ' + formatReactionVectorN(residual);
+}
+
 function updateReactionVisuals() {
 clearReactionVisuals();
+updateReactionSummary();
 var toggle = document.getElementById('show_reaction_vectors');
 if (!currentReactions || !toggle || !toggle.checked) return;
 
