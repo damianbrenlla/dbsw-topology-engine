@@ -89,6 +89,33 @@ from scipy.ndimage import label
 import numpy as np
 import json
 import time
+
+def extract_isosurface_mesh(x_field, passive_mask, dx, dy, dz, Lx, Ly, Lz, target_volfrac=0.35):
+    padded = np.pad(x_field, 1, mode="constant", constant_values=0.0)
+    if passive_mask is not None:
+        padded[0, 1:-1, 1:-1] = np.where(passive_mask[0, :, :] == 1.0, x_field[0, :, :], 0.0)
+        padded[-1, 1:-1, 1:-1] = np.where(passive_mask[-1, :, :] == 1.0, x_field[-1, :, :], 0.0)
+        padded[1:-1, 0, 1:-1] = np.where(passive_mask[:, 0, :] == 1.0, x_field[:, 0, :], 0.0)
+        padded[1:-1, -1, 1:-1] = np.where(passive_mask[:, -1, :] == 1.0, x_field[:, -1, :], 0.0)
+        padded[1:-1, 1:-1, 0] = np.where(passive_mask[:, :, 0] == 1.0, x_field[:, :, 0], 0.0)
+        padded[1:-1, 1:-1, -1] = np.where(passive_mask[:, :, -1] == 1.0, x_field[:, :, -1], 0.0)
+
+    lo, hi = float(np.min(padded)), float(np.max(padded))
+    if hi - lo < 1e-6:
+        iso_level = 0.5 * (lo + hi)
+    else:
+        quantile_level = float(np.quantile(x_field, max(0.05, min(0.95, 1.0 - target_volfrac))))
+        iso_level = float(np.clip(quantile_level, 0.25, 0.50))
+        iso_level = float(np.clip(iso_level, lo + 1e-4 * (hi - lo), hi - 1e-4 * (hi - lo)))
+
+    verts, faces, _, _ = measure.marching_cubes(padded, level=iso_level)
+
+    verts_mm = np.copy(verts)
+    verts_mm[:, 0] = np.clip((verts[:, 0] - 1.0) * dx, 0.0, Lx)
+    verts_mm[:, 1] = np.clip((verts[:, 1] - 1.0) * dy, 0.0, Ly)
+    verts_mm[:, 2] = np.clip((verts[:, 2] - 1.0) * dz, 0.0, Lz)
+    return verts, verts_mm, faces
+
         `);
 
         postMessage({ status: "ready", message: "DBSW Pyodide Engine Ready." });
@@ -316,8 +343,10 @@ if density_history is not None:
             const resultJson = await pyodide.runPythonAsync(`
 U_final, K_final, _ = opt.assemble_and_solve_static(opt.x, include_self_weight=include_self_weight)
 
-padded_x = np.pad(opt.x, 1, mode="constant", constant_values=0)
-verts, faces, _, _ = measure.marching_cubes(padded_x, level=0.50)
+verts, verts_mm, faces = extract_isosurface_mesh(
+    opt.x, domain.passive_mask, domain.dx, domain.dy, domain.dz,
+    domain.Lx, domain.Ly, domain.Lz, target_volfrac=volfrac
+)
 
 # Element stress field (nx, ny, nz)
 elem_stresses_mpa = opt.recover_element_stress_field(U_final)
@@ -398,14 +427,7 @@ for v in verts:
     vertex_uz_mm.append(uz_i)
     vertex_deflections_mm.append(float(np.sqrt(ux_i**2 + uy_i**2 + uz_i**2)))
 
-verts_mm = np.copy(verts)
-verts_mm[:, 0] = (verts[:, 0] - 1.0) * domain.dx
-verts_mm[:, 1] = (verts[:, 1] - 1.0) * domain.dy
-verts_mm[:, 2] = (verts[:, 2] - 1.0) * domain.dz
 
-verts_mm[:, 0] = np.clip(verts_mm[:, 0], 0.0, domain.Lx)
-verts_mm[:, 1] = np.clip(verts_mm[:, 1], 0.0, domain.Ly)
-verts_mm[:, 2] = np.clip(verts_mm[:, 2], 0.0, domain.Lz)
 
 x_flat = opt.x.flatten()
 solid_elem_stresses = elem_stresses_mpa[x_flat > 0.1]
@@ -480,6 +502,8 @@ json.dumps({
                 await pyodide.runPythonAsync(`
 # Persist history + domain metrics for later frame extraction
 _density_history = density_history
+_passive_mask = domain.passive_mask.copy()
+_volfrac = float(volfrac)
 _domain_dx = float(domain.dx)
 _domain_dy = float(domain.dy)
 _domain_dz = float(domain.dz)
@@ -517,13 +541,10 @@ if _density_history is None or idx < 0 or idx >= len(_density_history):
     raise ValueError(f"Frame index {idx} out of range (0..{len(_density_history)-1 if _density_history else -1})")
 
 x_frame = _density_history[idx]
-padded = np.pad(x_frame, 1, mode="constant", constant_values=0)
-verts, faces, _, _ = measure.marching_cubes(padded, level=0.50)
-
-verts_mm = np.copy(verts)
-verts_mm[:, 0] = np.clip((verts[:, 0] - 1.0) * _domain_dx, 0.0, _domain_Lx)
-verts_mm[:, 1] = np.clip((verts[:, 1] - 1.0) * _domain_dy, 0.0, _domain_Ly)
-verts_mm[:, 2] = np.clip((verts[:, 2] - 1.0) * _domain_dz, 0.0, _domain_Lz)
+_, verts_mm, faces = extract_isosurface_mesh(
+    x_frame, _passive_mask, _domain_dx, _domain_dy, _domain_dz,
+    _domain_Lx, _domain_Ly, _domain_Lz, target_volfrac=_volfrac
+)
 
 json.dumps({
     "vertices": verts_mm.tolist(),
