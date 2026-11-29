@@ -12,8 +12,9 @@
  * iteration and can postMessage live progress.
  *
  * FEATURES & FIXES:
- * 1. Resampled nodal displacement field onto element-centered grid via 8-node
- *    corner averaging prior to padding to match padded_stress shape.
+ * 1. Displacement fields are recovered at FE nodes and rendered by
+ *    solid-weighted nodal sampling in isosurface.py. Do not replace this with
+ *    element-centred 8-node corner averaging: it is not the current method.
  * 2. Applied exact half-voxel origin alignment and explicit coordinate clamping
  *    to [0, Lx], [0, Ly], [0, Lz] for flush Three.js mesh alignment.
  * 3. v2 — FIXED 3D Line Support Discretisation. The previous approach sampled
@@ -336,17 +337,21 @@ U_nodes, disp_mags = opt.recover_nodal_displacements(U_final)
 # washed out the displayed surface. All-node maxima are still reported below
 # for diagnostics.
 node_mask = solid_node_mask(opt.x, iso_level)
-u_all_max_x = float(np.max(np.abs(U_nodes[:, 0])))
-u_all_max_y = float(np.max(np.abs(U_nodes[:, 1])))
-u_all_max_z = float(np.max(np.abs(U_nodes[:, 2])))
-u_all_max = float(np.max(disp_mags))
+def _max_abs(values):
+    values = np.asarray(values).ravel()
+    return float(np.max(np.abs(values))) if values.size else 0.0
+
+u_all_max_x = _max_abs(U_nodes[:, 0])
+u_all_max_y = _max_abs(U_nodes[:, 1])
+u_all_max_z = _max_abs(U_nodes[:, 2])
+u_all_max = _max_abs(disp_mags)
 mask_flat = node_mask.reshape(-1)
 if not np.any(mask_flat):
     mask_flat = np.ones_like(mask_flat, dtype=bool)
-u_nodal_max_x = float(np.max(np.abs(U_nodes[mask_flat, 0])))
-u_nodal_max_y = float(np.max(np.abs(U_nodes[mask_flat, 1])))
-u_nodal_max_z = float(np.max(np.abs(U_nodes[mask_flat, 2])))
-u_nodal_max = float(np.max(disp_mags[mask_flat]))
+u_nodal_max_x = _max_abs(U_nodes[mask_flat, 0])
+u_nodal_max_y = _max_abs(U_nodes[mask_flat, 1])
+u_nodal_max_z = _max_abs(U_nodes[mask_flat, 2])
+u_nodal_max = _max_abs(disp_mags[mask_flat])
 
 nx, ny, nz = domain.nx, domain.ny, domain.nz
 Ux_grid = U_nodes[:, 0].reshape((nx + 1, ny + 1, nz + 1))
