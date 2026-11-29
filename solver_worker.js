@@ -89,7 +89,7 @@ from scipy.ndimage import label
 import numpy as np
 import json
 import time
-from core.isosurface import extract_isosurface_mesh, trilinear_nodal, display_iso_level, OFFSET
+from core.isosurface import extract_isosurface_mesh, trilinear_nodal, display_iso_level, OFFSET, sample_solid_weighted
 
         `);
 
@@ -321,7 +321,10 @@ verts, verts_mm, faces = extract_isosurface_mesh(
 # Element stress field (nx, ny, nz)
 elem_stresses_mpa = opt.recover_element_stress_field(U_final)
 stress_grid_3d = elem_stresses_mpa.reshape((domain.nx, domain.ny, domain.nz))
-padded_stress = np.pad(stress_grid_3d, 1, mode="edge")
+# Vertex colours: solid-weighted trilinear interpolation of the element-centred
+# stress. Surface vertices sit between solid and void elements; sampling the
+# nearest element picked void cells (stress ~ 0) at random, which showed up as
+# glittering speckles.
 
 # Nodal displacement field (nx+1, ny+1, nz+1) — full vectors [Ux, Uy, Uz] in mm
 U_nodes, disp_mags = opt.recover_nodal_displacements(U_final)
@@ -343,7 +346,7 @@ mag_grid = disp_mags.reshape((nx + 1, ny + 1, nz + 1))
 def _trilinear(grid, q):
     return trilinear_nodal(grid, q, nx, ny, nz)
 
-vertex_stresses_mpa = []
+vertex_stresses_mpa = sample_solid_weighted(stress_grid_3d, opt.x, verts).tolist()
 vertex_ux_mm = []
 vertex_uy_mm = []
 vertex_uz_mm = []
@@ -354,10 +357,7 @@ for v in verts:
     q = np.asarray(v, dtype=float) - OFFSET
 
     # Stress remains element-centred and is sampled from the padded element field.
-    ix = int(np.clip(round(v[0]), 0, domain.nx + 1))
-    iy = int(np.clip(round(v[1]), 0, domain.ny + 1))
-    iz = int(np.clip(round(v[2]), 0, domain.nz + 1))
-    vertex_stresses_mpa.append(float(padded_stress[ix, iy, iz]))
+    pass
 
     ux_i = float(_trilinear(Ux_grid, q))
     uy_i = float(_trilinear(Uy_grid, q))
