@@ -328,32 +328,49 @@ elem_stresses_mpa = opt.recover_element_stress_field(U_final)
 stress_grid_3d = elem_stresses_mpa.reshape((domain.nx, domain.ny, domain.nz))
 padded_stress = np.pad(stress_grid_3d, 1, mode="edge")
 
-# Nodal displacement field (nx+1, ny+1, nz+1)
+# Nodal displacement field (nx+1, ny+1, nz+1) — full vectors [Ux, Uy, Uz] in mm
 U_nodes, disp_mags = opt.recover_nodal_displacements(U_final)
-disp_grid_3d = disp_mags.reshape((domain.nx + 1, domain.ny + 1, domain.nz + 1))
-
-# Resample node-centered displacement grid onto element-centered grid via 8-node corner averaging
 nx, ny, nz = domain.nx, domain.ny, domain.nz
-disp_elem_3d = 0.125 * (
-    disp_grid_3d[0:nx,   0:ny,   0:nz]   +
-    disp_grid_3d[1:nx+1, 0:ny,   0:nz]   +
-    disp_grid_3d[0:nx,   1:ny+1, 0:nz]   +
-    disp_grid_3d[1:nx+1, 1:ny+1, 0:nz]   +
-    disp_grid_3d[0:nx,   0:ny,   1:nz+1] +
-    disp_grid_3d[1:nx+1, 0:ny,   1:nz+1] +
-    disp_grid_3d[0:nx,   1:ny+1, 1:nz+1] +
-    disp_grid_3d[1:nx+1, 1:ny+1, 1:nz+1]
-)
-padded_disp = np.pad(disp_elem_3d, 1, mode="edge")
+Ux_grid = U_nodes[:, 0].reshape((nx + 1, ny + 1, nz + 1))
+Uy_grid = U_nodes[:, 1].reshape((nx + 1, ny + 1, nz + 1))
+Uz_grid = U_nodes[:, 2].reshape((nx + 1, ny + 1, nz + 1))
+mag_grid = disp_mags.reshape((nx + 1, ny + 1, nz + 1))
+
+def _avg8(grid):
+    # Resample node-centered field onto element-centered grid via 8-node corner averaging
+    return 0.125 * (
+        grid[0:nx,   0:ny,   0:nz]   +
+        grid[1:nx+1, 0:ny,   0:nz]   +
+        grid[0:nx,   1:ny+1, 0:nz]   +
+        grid[1:nx+1, 1:ny+1, 0:nz]   +
+        grid[0:nx,   0:ny,   1:nz+1] +
+        grid[1:nx+1, 0:ny,   1:nz+1] +
+        grid[0:nx,   1:ny+1, 1:nz+1] +
+        grid[1:nx+1, 1:ny+1, 1:nz+1]
+    )
+
+padded_ux = np.pad(_avg8(Ux_grid), 1, mode="edge")
+padded_uy = np.pad(_avg8(Uy_grid), 1, mode="edge")
+padded_uz = np.pad(_avg8(Uz_grid), 1, mode="edge")
+padded_mag = np.pad(_avg8(mag_grid), 1, mode="edge")
 
 vertex_stresses_mpa = []
+vertex_ux_mm = []
+vertex_uy_mm = []
+vertex_uz_mm = []
 vertex_deflections_mm = []
 for v in verts:
     ix = int(np.clip(round(v[0]), 0, domain.nx + 1))
     iy = int(np.clip(round(v[1]), 0, domain.ny + 1))
     iz = int(np.clip(round(v[2]), 0, domain.nz + 1))
     vertex_stresses_mpa.append(float(padded_stress[ix, iy, iz]))
-    vertex_deflections_mm.append(float(padded_disp[ix, iy, iz]))
+    ux_i = float(padded_ux[ix, iy, iz])
+    uy_i = float(padded_uy[ix, iy, iz])
+    uz_i = float(padded_uz[ix, iy, iz])
+    vertex_ux_mm.append(ux_i)
+    vertex_uy_mm.append(uy_i)
+    vertex_uz_mm.append(uz_i)
+    vertex_deflections_mm.append(float(padded_mag[ix, iy, iz]))
 
 verts_mm = np.copy(verts)
 verts_mm[:, 0] = (verts[:, 0] - 1.0) * domain.dx
@@ -377,8 +394,14 @@ sigma_max_abs = max(abs(sigma_max_tens), abs(sigma_max_comp))
 
 if len(vertex_deflections_mm) > 0:
     u_max = float(np.max(np.abs(vertex_deflections_mm)))
+    u_max_x = float(np.max(np.abs(vertex_ux_mm)))
+    u_max_y = float(np.max(np.abs(vertex_uy_mm)))
+    u_max_z = float(np.max(np.abs(vertex_uz_mm)))
 else:
-    u_max = float(np.max(disp_mags))
+    u_max = float(np.max(disp_mags)) if len(disp_mags) else 0.0
+    u_max_x = float(np.max(np.abs(U_nodes[:, 0]))) if len(U_nodes) else 0.0
+    u_max_y = float(np.max(np.abs(U_nodes[:, 1]))) if len(U_nodes) else 0.0
+    u_max_z = float(np.max(np.abs(U_nodes[:, 2]))) if len(U_nodes) else 0.0
 
 # Reaction recovery (residual forces at restrained DOFs, grouped by support)
 reactions = opt.compute_reactions(U_final, K_final, include_self_weight=include_self_weight)
@@ -392,10 +415,16 @@ json.dumps({
     "faces": faces.tolist(),
     "stresses_mpa": vertex_stresses_mpa,
     "deflections_mm": vertex_deflections_mm,
+    "deflections_ux_mm": vertex_ux_mm,
+    "deflections_uy_mm": vertex_uy_mm,
+    "deflections_uz_mm": vertex_uz_mm,
     "sigma_max_abs": sigma_max_abs,
     "sigma_max_tens": sigma_max_tens,
     "sigma_max_comp": sigma_max_comp,
     "u_max": u_max,
+    "u_max_x": u_max_x,
+    "u_max_y": u_max_y,
+    "u_max_z": u_max_z,
     "f_k": mat_props["f_k"],
     "f_d": mat_props["f_d"],
     "material_name": mat_props["material_name"],
