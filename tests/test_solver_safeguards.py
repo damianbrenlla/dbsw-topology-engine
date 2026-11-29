@@ -129,7 +129,9 @@ class SolverSafeguardTests(unittest.TestCase):
         )
         domain.add_point_support([100.0, 16.0, 24.0], dofs="xyz")
         self.assertEqual(len(domain.fixed_dofs), 3)
-        self.assertEqual(int(np.count_nonzero(domain.passive_mask == 1.0)), 1)
+        # Snapped node index is (1, 0, 0) on the y/z boundary: both elements
+        # that share it (ex = 0 and 1) are protected, not just the +x one.
+        self.assertEqual(int(np.count_nonzero(domain.passive_mask == 1.0)), 2)
 
     def test_support_box_reports_when_no_node_is_captured(self):
         domain = make_domain()

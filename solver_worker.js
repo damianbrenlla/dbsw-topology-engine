@@ -66,7 +66,7 @@ async function initPyodideEngine() {
 
         pyodide.FS.mkdirTree("/home/pyodide/core");
 
-        const files = ["domain.py", "materials.py", "solvers.py", "__init__.py"];
+        const files = ["domain.py", "materials.py", "solvers.py", "isosurface.py", "__init__.py"];
         for (const file of files) {
             const response = await fetch(`./python_core/${file}?cb=${Date.now()}`);
             if (!response.ok) {
@@ -89,32 +89,7 @@ from scipy.ndimage import label
 import numpy as np
 import json
 import time
-
-def extract_isosurface_mesh(x_field, passive_mask, dx, dy, dz, Lx, Ly, Lz, target_volfrac=0.35):
-    padded = np.pad(x_field, 1, mode="constant", constant_values=0.0)
-    if passive_mask is not None:
-        padded[0, 1:-1, 1:-1] = np.where(passive_mask[0, :, :] == 1.0, x_field[0, :, :], 0.0)
-        padded[-1, 1:-1, 1:-1] = np.where(passive_mask[-1, :, :] == 1.0, x_field[-1, :, :], 0.0)
-        padded[1:-1, 0, 1:-1] = np.where(passive_mask[:, 0, :] == 1.0, x_field[:, 0, :], 0.0)
-        padded[1:-1, -1, 1:-1] = np.where(passive_mask[:, -1, :] == 1.0, x_field[:, -1, :], 0.0)
-        padded[1:-1, 1:-1, 0] = np.where(passive_mask[:, :, 0] == 1.0, x_field[:, :, 0], 0.0)
-        padded[1:-1, 1:-1, -1] = np.where(passive_mask[:, :, -1] == 1.0, x_field[:, :, -1], 0.0)
-
-    lo, hi = float(np.min(padded)), float(np.max(padded))
-    if hi - lo < 1e-6:
-        iso_level = 0.5 * (lo + hi)
-    else:
-        quantile_level = float(np.quantile(x_field, max(0.05, min(0.95, 1.0 - target_volfrac))))
-        iso_level = float(np.clip(quantile_level, 0.25, 0.50))
-        iso_level = float(np.clip(iso_level, lo + 1e-4 * (hi - lo), hi - 1e-4 * (hi - lo)))
-
-    verts, faces, _, _ = measure.marching_cubes(padded, level=iso_level)
-
-    verts_mm = np.copy(verts)
-    verts_mm[:, 0] = np.clip((verts[:, 0] - 1.0) * dx, 0.0, Lx)
-    verts_mm[:, 1] = np.clip((verts[:, 1] - 1.0) * dy, 0.0, Ly)
-    verts_mm[:, 2] = np.clip((verts[:, 2] - 1.0) * dz, 0.0, Lz)
-    return verts, verts_mm, faces
+from core.isosurface import extract_isosurface_mesh, trilinear_nodal, display_iso_level, OFFSET
 
         `);
 
@@ -284,9 +259,10 @@ n_free = int(np.count_nonzero(free_elements))
 if fixed_volume + 0.001 * n_free > target_volume + 1e-8:
     raise ValueError("Requested volume fraction is infeasible for the selected passive solid/void regions.")
 initial_free_density = 0.001 if n_free == 0 else min(1.0, max(0.001, (target_volume - fixed_volume) / n_free))
-opt.x = np.full((domain.nx, domain.ny, domain.nz), initial_free_density)
-opt.x[passive_solid] = 1.0
-opt.x[passive_void] = 0.001
+_x0 = np.full((domain.nx, domain.ny, domain.nz), initial_free_density)
+_x0[passive_solid] = 1.0
+_x0[passive_void] = 0.001
+opt.initialise_design(_x0)
 
 # Penalisation is advanced continuously through the requested stage increments.
 # This preserves the configured step size as the total continuation schedule,
@@ -304,36 +280,24 @@ if density_history is not None:
                 const t0 = performance.now();
 
                 await pyodide.runPythonAsync(`
-opt.penal_k = opt.continuation_penalisation(
-    i, sim_iterations, PENAL_INIT, PENAL_FINAL, PENAL_STEP
+# Density filter + Heaviside projection; sensitivities are back-propagated
+# through the filter/projection (see TopologyOptimiser3DCompliance.optimisation_step).
+iter_rec = opt.optimisation_step(
+    i, sim_iterations, PENAL_INIT, PENAL_FINAL, PENAL_STEP,
+    include_self_weight=include_self_weight, move_limit=MOVE_LIMIT,
 )
-
-U, K_global, free_dofs = opt.assemble_and_solve_static(opt.x, include_self_weight=include_self_weight)
-
-dc = opt.compute_compliance_sensitivity(
-    U, opt.x, include_self_weight=include_self_weight
-)
-# The no-tension term is retained as an explicitly heuristic material
-# preference; it is not a consistent derivative of the compliance objective.
-if is_notension_material and NOTENSION_WEIGHT > 0.0:
-    # combine_notension_sensitivity applies the spatial filter itself.
-    # Pass the raw compliance derivative to avoid filtering twice.
-    dc_filtered = opt.combine_notension_sensitivity(
-        dc, opt.compute_notension_penalty(U), opt.x
-    )
-else:
-    dc_filtered = opt.filter_sensitivity(dc, opt.x)
-
-opt.x = opt.optimality_criteria_update(dc_filtered, move_limit=MOVE_LIMIT)
 
 if density_history is not None:
     density_history.append(np.round(opt.x.astype(np.float32), 3).copy())
                 `);
 
                 const elapsed_ms = Math.round(performance.now() - t0);
+                const rec = JSON.parse(await pyodide.runPythonAsync("json.dumps(iter_rec)"));
                 postMessage({
                     status: "running", current_iter: i + 1, total_iter: iterations,
-                    last_iter_ms: elapsed_ms, phase: "Solving"
+                    last_iter_ms: elapsed_ms, phase: "Solving",
+                    compliance: rec.compliance, volume: rec.volume, change: rec.change,
+                    grey_fraction: rec.grey_fraction
                 });
             }
 
@@ -342,6 +306,12 @@ if density_history is not None:
             // 3. Final solve on x_final + mesh extraction + stress/displacement field recovery.
             const resultJson = await pyodide.runPythonAsync(`
 U_final, K_final, _ = opt.assemble_and_solve_static(opt.x, include_self_weight=include_self_weight)
+iso_level = display_iso_level(opt.x, volfrac)
+thr_compliance, thr_volume = opt.thresholded_compliance(iso_level, include_self_weight=include_self_weight)
+_F_final = domain.F + (opt.compute_self_weight_vector(opt.x) if include_self_weight else 0.0)
+final_compliance = float(_F_final @ U_final)
+_ch = opt.history["change"]
+converged = bool(len(_ch) >= 10 and max(_ch[-5:]) < 0.01)
 
 verts, verts_mm, faces = extract_isosurface_mesh(
     opt.x, domain.passive_mask, domain.dx, domain.dy, domain.dz,
@@ -371,37 +341,7 @@ Uz_grid = U_nodes[:, 2].reshape((nx + 1, ny + 1, nz + 1))
 mag_grid = disp_mags.reshape((nx + 1, ny + 1, nz + 1))
 
 def _trilinear(grid, q):
-    # Interpolate the solved nodal field directly at a marching-cubes vertex.
-    # q is in original nodal-grid coordinates (0..nx, 0..ny, 0..nz).
-    xq = float(np.clip(q[0], 0.0, nx))
-    yq = float(np.clip(q[1], 0.0, ny))
-    zq = float(np.clip(q[2], 0.0, nz))
-
-    x0 = min(int(np.floor(xq)), nx - 1)
-    y0 = min(int(np.floor(yq)), ny - 1)
-    z0 = min(int(np.floor(zq)), nz - 1)
-    x1, y1, z1 = x0 + 1, y0 + 1, z0 + 1
-
-    tx = xq - x0
-    ty = yq - y0
-    tz = zq - z0
-
-    c000 = grid[x0, y0, z0]
-    c100 = grid[x1, y0, z0]
-    c010 = grid[x0, y1, z0]
-    c110 = grid[x1, y1, z0]
-    c001 = grid[x0, y0, z1]
-    c101 = grid[x1, y0, z1]
-    c011 = grid[x0, y1, z1]
-    c111 = grid[x1, y1, z1]
-
-    c00 = c000 * (1.0 - tx) + c100 * tx
-    c10 = c010 * (1.0 - tx) + c110 * tx
-    c01 = c001 * (1.0 - tx) + c101 * tx
-    c11 = c011 * (1.0 - tx) + c111 * tx
-    c0 = c00 * (1.0 - ty) + c10 * ty
-    c1 = c01 * (1.0 - ty) + c11 * ty
-    return c0 * (1.0 - tz) + c1 * tz
+    return trilinear_nodal(grid, q, nx, ny, nz)
 
 vertex_stresses_mpa = []
 vertex_ux_mm = []
@@ -409,9 +349,9 @@ vertex_uy_mm = []
 vertex_uz_mm = []
 vertex_deflections_mm = []
 for v in verts:
-    # marching_cubes operates on the one-cell padded density grid, so subtract
-    # the padding offset to obtain the corresponding original-domain coordinate.
-    q = np.asarray(v, dtype=float) - 1.0
+    # marching_cubes operates on the one-cell padded density grid; padded index p is
+    # nodal-grid coordinate p - 0.5 (element centres sit half a cell inside the nodes).
+    q = np.asarray(v, dtype=float) - OFFSET
 
     # Stress remains element-centred and is sampled from the padded element field.
     ix = int(np.clip(round(v[0]), 0, domain.nx + 1))
@@ -430,7 +370,8 @@ for v in verts:
 
 
 x_flat = opt.x.flatten()
-solid_elem_stresses = elem_stresses_mpa[x_flat > 0.1]
+# Only elements that are genuinely solid (>0.5) contribute to reported peaks.
+solid_elem_stresses = elem_stresses_mpa[x_flat > 0.5]
 if len(solid_elem_stresses) > 0:
     sigma_max_tens = float(np.max(solid_elem_stresses))
     sigma_max_comp = float(np.min(solid_elem_stresses))
@@ -482,6 +423,16 @@ json.dumps({
     "filter_radius_requested_mm": opt.requested_rmin_mm,
     "filter_radius_applied_mm": opt.rmin_mm,
     "density_history_frames": n_history,
+    "compliance_final": final_compliance,
+    "compliance_history": opt.history["compliance"],
+    "volume_history": opt.history["volume"],
+    "change_history": opt.history["change"],
+    "grey_fraction_history": opt.history["grey_fraction"],
+    "beta_history": opt.history["beta"],
+    "converged": converged,
+    "display_iso_level": iso_level,
+    "thresholded_compliance": thr_compliance,
+    "thresholded_volume_fraction": thr_volume,
     "density_mean": float(np.mean(opt.x)),
     "density_min": float(np.min(opt.x)),
     "density_max": float(np.max(opt.x)),
