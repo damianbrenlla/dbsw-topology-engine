@@ -1980,12 +1980,12 @@ document.getElementById('lbl-000').innerText = "0.0 mm";
 } else {
 var activeMaxComp = -Math.abs(parseFloat(document.getElementById('stress_comp_slider').value) || Math.abs(currentSigmaMaxComp));
 var activeMaxTens = parseFloat(document.getElementById('stress_tens_slider').value) || currentSigmaMaxTens;
-legendTitle.innerText = "SIMP Effective Tensile Stress (MPa)";
+legendTitle.innerText = "Effective Stress Map (MPa)";
 document.getElementById('lbl-100').innerText = "+" + activeMaxTens.toFixed(2) + " MPa";
-document.getElementById('lbl-075').innerText = "+" + (activeMaxTens * 0.75).toFixed(2) + " MPa";
-document.getElementById('lbl-050').innerText = "+" + (activeMaxTens * 0.50).toFixed(2) + " MPa";
-document.getElementById('lbl-025').innerText = "+" + (activeMaxTens * 0.25).toFixed(2) + " MPa";
-document.getElementById('lbl-000').innerText = "0.00 MPa";
+document.getElementById('lbl-075').innerText = "+" + (activeMaxTens * 0.50).toFixed(2) + " MPa";
+document.getElementById('lbl-050').innerText = "0.00 MPa";
+document.getElementById('lbl-025').innerText = "-" + (Math.abs(activeMaxComp) * 0.50).toFixed(2) + " MPa";
+document.getElementById('lbl-000').innerText = "-" + Math.abs(activeMaxComp).toFixed(2) + " MPa";
 }
 }
 
