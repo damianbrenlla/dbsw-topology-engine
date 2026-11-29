@@ -102,3 +102,43 @@ def sample_solid_weighted(field, density, verts_padded, solid_threshold=0.5):
     den = map_coordinates(w, coords, order=1, mode="nearest")
     nearest = map_coordinates(f, coords, order=0, mode="nearest")
     return np.where(den > 1e-6, num / np.maximum(den, 1e-12), nearest)
+
+
+def solid_node_mask(x_field, level):
+    """Boolean (nx+1, ny+1, nz+1) mask of nodes that touch at least one element
+    with density >= level.
+
+    Nodes that only touch void/grey-below-level elements carry no displayed
+    material. They are held by the ersatz stiffness alone, so under self-weight
+    they can sag far more than any real material node (measured up to ~1.9x the
+    largest material displacement on a void-bay test). They must not set the
+    colour scale or contribute to the colours sampled on the surface.
+    """
+    solid = np.asarray(x_field, dtype=float) >= float(level)
+    nx, ny, nz = solid.shape
+    mask = np.zeros((nx + 1, ny + 1, nz + 1), dtype=bool)
+    for a in (0, 1):
+        for b in (0, 1):
+            for c in (0, 1):
+                mask[a:a + nx, b:b + ny, c:c + nz] |= solid
+    return mask
+
+
+def sample_nodal_solid_weighted(grid, node_mask, verts_padded):
+    """Interpolate a nodal field at marching-cubes vertices using material nodes only.
+
+    verts_padded are padded-grid coordinates; the nodal-grid coordinate is
+    p - OFFSET. Trilinear weights of nodes outside node_mask are set to zero
+    and the result is renormalised, so void-node displacements never leak onto
+    the displayed surface. Falls back to plain trilinear interpolation for the
+    (rare) vertex whose whole cell has no material node.
+    """
+    from scipy.ndimage import map_coordinates
+
+    grid = np.asarray(grid, dtype=float)
+    w = np.asarray(node_mask, dtype=float)
+    q = (np.asarray(verts_padded, dtype=float) - OFFSET).T
+    num = map_coordinates(grid * w, q, order=1, mode="nearest")
+    den = map_coordinates(w, q, order=1, mode="nearest")
+    plain = map_coordinates(grid, q, order=1, mode="nearest")
+    return np.where(den > 1e-6, num / np.maximum(den, 1e-12), plain)
