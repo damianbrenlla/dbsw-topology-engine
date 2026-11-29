@@ -336,23 +336,38 @@ Uy_grid = U_nodes[:, 1].reshape((nx + 1, ny + 1, nz + 1))
 Uz_grid = U_nodes[:, 2].reshape((nx + 1, ny + 1, nz + 1))
 mag_grid = disp_mags.reshape((nx + 1, ny + 1, nz + 1))
 
-def _avg8(grid):
-    # Resample node-centered field onto element-centered grid via 8-node corner averaging
-    return 0.125 * (
-        grid[0:nx,   0:ny,   0:nz]   +
-        grid[1:nx+1, 0:ny,   0:nz]   +
-        grid[0:nx,   1:ny+1, 0:nz]   +
-        grid[1:nx+1, 1:ny+1, 0:nz]   +
-        grid[0:nx,   0:ny,   1:nz+1] +
-        grid[1:nx+1, 0:ny,   1:nz+1] +
-        grid[0:nx,   1:ny+1, 1:nz+1] +
-        grid[1:nx+1, 1:ny+1, 1:nz+1]
-    )
+def _trilinear(grid, q):
+    # Interpolate the solved nodal field directly at a marching-cubes vertex.
+    # q is in original nodal-grid coordinates (0..nx, 0..ny, 0..nz).
+    xq = float(np.clip(q[0], 0.0, nx))
+    yq = float(np.clip(q[1], 0.0, ny))
+    zq = float(np.clip(q[2], 0.0, nz))
 
-padded_ux = np.pad(_avg8(Ux_grid), 1, mode="edge")
-padded_uy = np.pad(_avg8(Uy_grid), 1, mode="edge")
-padded_uz = np.pad(_avg8(Uz_grid), 1, mode="edge")
-padded_mag = np.pad(_avg8(mag_grid), 1, mode="edge")
+    x0 = min(int(np.floor(xq)), nx - 1)
+    y0 = min(int(np.floor(yq)), ny - 1)
+    z0 = min(int(np.floor(zq)), nz - 1)
+    x1, y1, z1 = x0 + 1, y0 + 1, z0 + 1
+
+    tx = xq - x0
+    ty = yq - y0
+    tz = zq - z0
+
+    c000 = grid[x0, y0, z0]
+    c100 = grid[x1, y0, z0]
+    c010 = grid[x0, y1, z0]
+    c110 = grid[x1, y1, z0]
+    c001 = grid[x0, y0, z1]
+    c101 = grid[x1, y0, z1]
+    c011 = grid[x0, y1, z1]
+    c111 = grid[x1, y1, z1]
+
+    c00 = c000 * (1.0 - tx) + c100 * tx
+    c10 = c010 * (1.0 - tx) + c110 * tx
+    c01 = c001 * (1.0 - tx) + c101 * tx
+    c11 = c011 * (1.0 - tx) + c111 * tx
+    c0 = c00 * (1.0 - ty) + c10 * ty
+    c1 = c01 * (1.0 - ty) + c11 * ty
+    return c0 * (1.0 - tz) + c1 * tz
 
 vertex_stresses_mpa = []
 vertex_ux_mm = []
@@ -360,17 +375,23 @@ vertex_uy_mm = []
 vertex_uz_mm = []
 vertex_deflections_mm = []
 for v in verts:
+    # marching_cubes operates on the one-cell padded density grid, so subtract
+    # the padding offset to obtain the corresponding original-domain coordinate.
+    q = np.asarray(v, dtype=float) - 1.0
+
+    # Stress remains element-centred and is sampled from the padded element field.
     ix = int(np.clip(round(v[0]), 0, domain.nx + 1))
     iy = int(np.clip(round(v[1]), 0, domain.ny + 1))
     iz = int(np.clip(round(v[2]), 0, domain.nz + 1))
     vertex_stresses_mpa.append(float(padded_stress[ix, iy, iz]))
-    ux_i = float(padded_ux[ix, iy, iz])
-    uy_i = float(padded_uy[ix, iy, iz])
-    uz_i = float(padded_uz[ix, iy, iz])
+
+    ux_i = float(_trilinear(Ux_grid, q))
+    uy_i = float(_trilinear(Uy_grid, q))
+    uz_i = float(_trilinear(Uz_grid, q))
     vertex_ux_mm.append(ux_i)
     vertex_uy_mm.append(uy_i)
     vertex_uz_mm.append(uz_i)
-    vertex_deflections_mm.append(float(padded_mag[ix, iy, iz]))
+    vertex_deflections_mm.append(float(np.sqrt(ux_i**2 + uy_i**2 + uz_i**2)))
 
 verts_mm = np.copy(verts)
 verts_mm[:, 0] = (verts[:, 0] - 1.0) * domain.dx
