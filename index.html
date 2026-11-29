@@ -937,9 +937,19 @@ updateCutPlanes();
 }
 
 function updateCutPlanes() {
-clipPlaneX.constant = parseFloat(document.getElementById('cut_x').value);
-clipPlaneY.constant = parseFloat(document.getElementById('cut_y').value);
-clipPlaneZ.constant = parseFloat(document.getElementById('cut_z').value);
+// Keep each clip plane a hair beyond the slider value. Material flush with the
+// domain box (very common) has faces lying exactly ON the default cut planes
+// (slider max = domain length); per-pixel rounding then keeps or discards
+// those fragments at random, which shows up as a dotted/flickering texture.
+function clipOffset(sliderId) {
+var el = document.getElementById(sliderId);
+var v = parseFloat(el.value);
+var maxV = parseFloat(el.max) || v || 1.0;
+return v + Math.max(1.0, 1e-4 * maxV);
+}
+clipPlaneX.constant = clipOffset('cut_x');
+clipPlaneY.constant = clipOffset('cut_y');
+clipPlaneZ.constant = clipOffset('cut_z');
 }
 
 function initThree() {
@@ -2078,7 +2088,12 @@ clearcoat: mapped ? 0.10 : 0.8,
 clearcoatRoughness: 0.12,
 side: THREE.DoubleSide,
 clippingPlanes: [clipPlaneX, clipPlaneY, clipPlaneZ],
-clipShadows: true
+clipShadows: true,
+// Push the surface back a hair in depth so the domain-box outline and boundary
+// gizmos that are coplanar with flush faces win the depth test cleanly.
+polygonOffset: true,
+polygonOffsetFactor: 1,
+polygonOffsetUnits: 1
 });
 mesh = new THREE.Mesh(geometry, material);
 scene.add(mesh);
