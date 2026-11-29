@@ -330,6 +330,15 @@ padded_stress = np.pad(stress_grid_3d, 1, mode="edge")
 
 # Nodal displacement field (nx+1, ny+1, nz+1) — full vectors [Ux, Uy, Uz] in mm
 U_nodes, disp_mags = opt.recover_nodal_displacements(U_final)
+
+# True FE nodal component maxima. These are taken directly from the solved
+# displacement vector, not from the extracted surface, so each render mode
+# reports the actual maximum translational DOF in the requested direction.
+u_nodal_max_x = float(np.max(np.abs(U_nodes[:, 0])))
+u_nodal_max_y = float(np.max(np.abs(U_nodes[:, 1])))
+u_nodal_max_z = float(np.max(np.abs(U_nodes[:, 2])))
+u_nodal_max = float(np.max(disp_mags))
+
 nx, ny, nz = domain.nx, domain.ny, domain.nz
 Ux_grid = U_nodes[:, 0].reshape((nx + 1, ny + 1, nz + 1))
 Uy_grid = U_nodes[:, 1].reshape((nx + 1, ny + 1, nz + 1))
