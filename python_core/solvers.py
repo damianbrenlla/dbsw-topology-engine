@@ -484,7 +484,7 @@ class TopologyOptimiser3DCompliance:
         U[free] = u_free
         return U, K, free
 
-    def compute_reactions(self, U, K, include_self_weight=False):
+    def compute_reactions(self, U, K, x=None, include_self_weight=False):
         """Recover residual reaction forces at restrained DOFs and aggregate by support group.
 
         Reaction residual R = K U - F  (positive R means the support pushes the
@@ -493,12 +493,19 @@ class TopologyOptimiser3DCompliance:
 
         Returns a dict with:
           - global_applied_N: [Fx, Fy, Fz] total applied load (incl. self-weight)
-          - global_reaction_N: [Rx, Ry, Rz] total reaction (should balance applied)
+          - global_reaction_N: [Rx, Ry, Rz] total reaction exerted by supports on structure
+            (should balance the applied load)
+          - equilibrium_residual_N: global_applied_N + global_reaction_N
           - groups: list of per-support-group resultants and optional nodal detail
         """
         F = self.domain.F.copy()
         if include_self_weight:
-            F = F + self.compute_self_weight_vector(self.x)
+            # Reactions must use the exact density field used for the final
+            # static solve. Using self.x here is correct for the final solve,
+            # but accepting x explicitly prevents future callers from
+            # accidentally recovering reactions from a stale density field.
+            reaction_x = self.x if x is None else np.asarray(x, dtype=float)
+            F = F + self.compute_self_weight_vector(reaction_x)
 
         # Residual at every DOF; free DOFs are numerically ~0 after a good solve.
         R = K.dot(U) - F
@@ -573,8 +580,15 @@ class TopologyOptimiser3DCompliance:
                 "nodal": nodal,
             })
 
+        equilibrium_residual = [
+            global_applied[0] + global_reaction[0],
+            global_applied[1] + global_reaction[1],
+            global_applied[2] + global_reaction[2],
+        ]
+
         return {
             "global_applied_N": global_applied,
             "global_reaction_N": global_reaction,
+            "equilibrium_residual_N": equilibrium_residual,
             "groups": groups_out,
         }
