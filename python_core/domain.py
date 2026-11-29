@@ -192,8 +192,15 @@ class Domain3D:
             dofs: string containing any of 'x', 'y', 'z' -- which
                 translational DOFs to restrain at each captured node.
         """
-        p1 = np.array(p1_xyz, dtype=float)
-        p2 = np.array(p2_xyz, dtype=float)
+        p1 = np.asarray(p1_xyz, dtype=float)
+        p2 = np.asarray(p2_xyz, dtype=float)
+        if p1.shape != (3,) or p2.shape != (3,) or not np.all(np.isfinite(p1)) or not np.all(np.isfinite(p2)):
+            raise ValueError("Line support endpoints must be finite [x, y, z] coordinates.")
+        limits = np.array([self.Lx, self.Ly, self.Lz], dtype=float)
+        if np.any(p1 < 0.0) or np.any(p2 < 0.0) or np.any(p1 > limits) or np.any(p2 > limits):
+            raise ValueError("Line support endpoints must lie inside the domain.")
+        if not dofs or any(axis not in "xyz" for axis in dofs):
+            raise ValueError("Line support DOFs must contain one or more of x, y, z.")
         vec = p2 - p1
         length = float(np.linalg.norm(vec))
 
