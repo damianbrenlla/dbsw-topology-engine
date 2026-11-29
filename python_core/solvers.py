@@ -292,10 +292,17 @@ class TopologyOptimiser3DCompliance:
         x = np.asarray(x, dtype=float)
         U_elem = U[self.edof_vec]
         element_energy = np.sum((U_elem @ self.KE) * U_elem, axis=1)
+        # KE already contains the full-material modulus Emax. Since the
+        # assembled SIMP stiffness is
+        #   K(x) = [Emin/Emax + x**p * (1 - Emin/Emax)] * KE,
+        # its derivative therefore carries the dimensionless factor
+        # (1 - Emin/Emax), NOT (Emax - Emin). Multiplying by the latter
+        # would apply the modulus a second time and mis-scale the
+        # density-dependent self-weight derivative relative to stiffness.
         dc = (
             -self.penal_k
             * np.power(np.maximum(x.reshape(-1), 1e-3), self.penal_k - 1.0)
-            * (self.Emax - self.Emin)
+            * (1.0 - self.Emin / self.Emax)
             * element_energy
         )
         if include_self_weight and self.domain.gamma_n_mm3 > 0.0:
