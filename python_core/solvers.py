@@ -50,8 +50,8 @@ class TopologyOptimiser3DCompliance:
         # rendering. x_design holds the optimiser's design variables; when
         # density filtering / projection is used x = P(filter(x_design)).
         self.x_design = self.x.copy()
-        self.history = {"compliance": [], "volume": [], "change": [], "grey_fraction": [],
-                        "penal": [], "beta": []}
+        self.history = {"compliance": [], "volume": [], "change": [], "mean_change": [],
+                        "grey_fraction": [], "penal": [], "beta": []}
 
         self.D_mat = self._build_constitutive_matrix()
         self.KE = self._build_element_stiffness()
@@ -699,11 +699,13 @@ class TopologyOptimiser3DCompliance:
             dc_design, move_limit=move_limit, x=xd,
             physical=lambda z: self.physical_density(z, beta), dv=dv)
         change = float(np.max(np.abs(xd_new - xd)))
+        mean_change = float(np.mean(np.abs(xd_new - xd)))
         self.x_design = xd_new
         self.x = self.physical_density(xd_new, beta)
 
         rec = {
             "compliance": compliance, "volume": float(np.mean(self.x)), "change": change,
+            "mean_change": mean_change,
             "grey_fraction": float(np.mean((self.x > 0.1) & (self.x < 0.9))),
             "penal": float(self.penal_k), "beta": float(beta),
         }
@@ -832,3 +834,27 @@ class TopologyOptimiser3DCompliance:
             "equilibrium_residual_N": equilibrium_residual,
             "groups": groups_out,
         }
+
+    def has_converged(self, window=5, mean_tol=2.0e-3, compliance_tol=1.0e-2):
+        """True when the final projection stage has settled.
+
+        The max-norm design change cannot be used: once projection is on, the
+        OC move limit is tightened to move/(1 + 0.5*beta) (0.04 at beta=8) and a
+        handful of elements keep hitting it every iteration, so max|dx| never
+        falls below any sensible tolerance. This instead requires, over the
+        last `window` iterations, (a) beta already at its final value, (b) the
+        MEAN design change below mean_tol and (c) compliance varying by less
+        than compliance_tol relative to its mean.
+        """
+        h = self.history
+        if len(h["compliance"]) < max(10, window):
+            return False
+        betas = h["beta"][-window:]
+        if max(betas) != min(betas) or betas[-1] != max(h["beta"]):
+            return False
+        c = np.asarray(h["compliance"][-window:], dtype=float)
+        mean_c = float(np.mean(c))
+        if mean_c <= 0.0:
+            return False
+        return bool(max(h["mean_change"][-window:]) < mean_tol
+                    and (float(c.max() - c.min()) / mean_c) < compliance_tol)
