@@ -558,10 +558,10 @@ These control the SIMP continuation schedule, filter size, update aggressiveness
 <div class="control-group">
 <select id="render_mode" onchange="toggleRenderModeUI(); reRenderMesh();">
 <option value="grey" selected>Monochrome Studio Grey (50%)</option>
-<option value="deflection_x">Displacement Map Ux (mm)</option>
-<option value="deflection_y">Displacement Map Uy (mm)</option>
-<option value="deflection_z">Displacement Map Uz (mm)</option>
-<option value="ec3_stress">Stress Map (+Tension / -Compression)</option>
+<option value="deflection_x">Displacement Map Ux</option>
+<option value="deflection_y">Displacement Map Uy</option>
+<option value="deflection_z">Displacement Map Uz</option>
+<option value="ec3_stress">Stress Map (Tension)</option>
 </select>
 </div>
 <div id="stress_thresholds_div" class="control-group" style="margin-top: 4px; display: none;">
@@ -1962,22 +1962,22 @@ function updateLegendLabels(mode) {
 var legendTitle = document.getElementById('legend-title');
 if (isDisplacementMode(mode)) {
 var field = getDisplacementField(mode);
-var uMax = field.maxAbs || 0;
-legendTitle.innerText = "Displacement Map " + field.axis + " (mm)";
-document.getElementById('lbl-100').innerText = formatMM(uMax) + " (Max |" + field.axis + "|)";
-document.getElementById('lbl-075').innerText = formatMM(uMax * 0.75);
-document.getElementById('lbl-050').innerText = formatMM(uMax * 0.50);
-document.getElementById('lbl-025').innerText = formatMM(uMax * 0.25);
-document.getElementById('lbl-000').innerText = "0.00 mm";
+var uMax = Math.max(Math.abs(Number(field.maxAbs) || 0), 1e-6);
+legendTitle.innerText = "Max |" + field.axis + "|";
+document.getElementById('lbl-100').innerText = uMax.toFixed(1) + " mm";
+document.getElementById('lbl-075').innerText = (uMax * 0.75).toFixed(1) + " mm";
+document.getElementById('lbl-050').innerText = (uMax * 0.50).toFixed(1) + " mm";
+document.getElementById('lbl-025').innerText = (uMax * 0.25).toFixed(1) + " mm";
+document.getElementById('lbl-000').innerText = "0.0 mm";
 } else {
 var activeMaxComp = -Math.abs(parseFloat(document.getElementById('stress_comp_slider').value) || Math.abs(currentSigmaMaxComp));
 var activeMaxTens = parseFloat(document.getElementById('stress_tens_slider').value) || currentSigmaMaxTens;
-legendTitle.innerText = "Stress Map (MPa)";
-document.getElementById('lbl-100').innerText = "+" + formatMPa(activeMaxTens);
-document.getElementById('lbl-075').innerText = "+" + formatMPa(activeMaxTens * 0.50);
-document.getElementById('lbl-050').innerText = "0.00 MPa";
-document.getElementById('lbl-025').innerText = formatMPa(activeMaxComp * 0.50);
-document.getElementById('lbl-000').innerText = formatMPa(activeMaxComp);
+legendTitle.innerText = "Tensile Stress (MPa)";
+document.getElementById('lbl-100').innerText = "+" + activeMaxTens.toFixed(2) + " MPa";
+document.getElementById('lbl-075').innerText = "+" + (activeMaxTens * 0.75).toFixed(2) + " MPa";
+document.getElementById('lbl-050').innerText = "+" + (activeMaxTens * 0.50).toFixed(2) + " MPa";
+document.getElementById('lbl-025').innerText = "+" + (activeMaxTens * 0.25).toFixed(2) + " MPa";
+document.getElementById('lbl-000').innerText = "0.00 MPa";
 }
 }
 
