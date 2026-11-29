@@ -450,7 +450,16 @@ class TopologyOptimiser3DCompliance:
             return base.copy()
         modulus_scale = max(self.Emax - self.Emin, 1e-30)
         dimensionless_penalty = np.maximum(penalty, 0.0) / modulus_scale
-        combined = base + dimensionless_penalty * reference_scale
+        # OC assumes a negative objective derivative for material that should
+        # be retained. Adding a positive tension penalty directly to the
+        # negative compliance derivative can flip its sign; optimality_criteria_update
+        # then clips it to 1e-30 and drives that element straight to its lower
+        # density bound. This creates artificial holes (often across the
+        # tensile half of a bending member). Treat the heuristic as a bounded
+        # reduction in the incentive to retain tensile material, while
+        # preserving the sign of the underlying compliance derivative.
+        penalty_factor = 1.0 / (1.0 + np.minimum(dimensionless_penalty, 1.0e6))
+        combined = base * penalty_factor
         return self.filter_sensitivity(combined, density)
 
     def compute_notension_penalty(self, U):
