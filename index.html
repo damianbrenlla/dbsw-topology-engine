@@ -1503,6 +1503,11 @@ currentUMaxZ = data.data.u_max_z != null ? data.data.u_max_z : (currentDispUzMM.
 currentFk = data.data.f_k || 30.0;
 currentReactions = data.data.reactions || null;
 
+// Show recovered support reactions automatically after a successful solve.
+// Users can still hide them afterwards with the checkbox.
+var reactionToggle = document.getElementById('show_reaction_vectors');
+if (reactionToggle && currentReactions) reactionToggle.checked = true;
+
 // Store final frame for evolution restore
 evoFinalFrame = {
 vertices: currentVertices.slice(),
