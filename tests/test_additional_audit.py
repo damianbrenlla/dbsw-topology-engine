@@ -29,8 +29,8 @@ def make_domain():
 class AdditionalAuditRegressionTests(unittest.TestCase):
     def test_overlapping_supports_do_not_double_count_reactions(self):
         domain = make_domain()
-        domain.add_point_support([0.0, 100.0, 100.0], dofs="xyz")
-        domain.add_point_support([0.0, 100.0, 100.0], dofs="xyz")
+        domain.add_support_box([0.0, 0.0], [0.0, 200.0], [0.0, 200.0], dofs="xyz")
+        domain.add_support_box([0.0, 0.0], [0.0, 200.0], [0.0, 200.0], dofs="xyz")
         domain.add_point_load([600.0, 100.0, 100.0], [1000.0, -500.0, -250.0])
         opt = TopologyOptimiser3DCompliance(domain, volfrac=1.0, penal_k=1.0, rmin_mm=200.0)
         density = np.ones((domain.nx, domain.ny, domain.nz))
@@ -47,8 +47,8 @@ class AdditionalAuditRegressionTests(unittest.TestCase):
 
     def test_overlapping_supports_with_different_dofs_allocate_each_component_once(self):
         domain = make_domain()
-        domain.add_point_support([0.0, 100.0, 100.0], dofs="x")
-        domain.add_point_support([0.0, 100.0, 100.0], dofs="yz")
+        domain.add_support_box([0.0, 0.0], [0.0, 200.0], [0.0, 200.0], dofs="x")
+        domain.add_support_box([0.0, 0.0], [0.0, 200.0], [0.0, 200.0], dofs="yz")
         domain.add_point_load([600.0, 100.0, 100.0], [1000.0, -500.0, -250.0])
         opt = TopologyOptimiser3DCompliance(domain, volfrac=1.0, penal_k=1.0, rmin_mm=200.0)
         density = np.ones((domain.nx, domain.ny, domain.nz))
