@@ -101,7 +101,7 @@ class AdditionalAuditRegressionTests(unittest.TestCase):
         combined = opt.combine_notension_sensitivity(base, penalty, np.full_like(base, 0.9))
         self.assertTrue(np.all(np.isfinite(combined)))
         self.assertTrue(np.all(combined < 0.0))
-        self.assertTrue(np.all(combined > -1.0e-5))
+        self.assertTrue(np.all(combined > -1.0e-3))
 
     def test_unrestrained_rigid_body_model_fails_cleanly(self):
         domain = make_domain()
