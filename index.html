@@ -365,9 +365,9 @@ Enter Application
 <div class="control-group">
 <label>FE Mesh Divisions nx, ny, nz</label>
 <div style="display: flex; gap: 6px;">
-<input type="number" id="nx" value="36" min="1" style="width: 33%;" onchange="validatePositiveInputs();">
-<input type="number" id="ny" value="9" min="1" style="width: 33%;" onchange="validatePositiveInputs();">
-<input type="number" id="nz" value="12" min="1" style="width: 33%;" onchange="validatePositiveInputs();">
+<input type="number" id="nx" value="48" min="1" style="width: 33%;" onchange="validatePositiveInputs();">
+<input type="number" id="ny" value="3" min="1" style="width: 33%;" onchange="validatePositiveInputs();">
+<input type="number" id="nz" value="6" min="1" style="width: 33%;" onchange="validatePositiveInputs();">
 </div>
 </div>
 <hr>
@@ -501,19 +501,19 @@ unloaded body, not a bug.
 <div class="control-group">
 <label>Volume Fraction &amp; Max Iterations</label>
 <div style="display: flex; gap: 6px;">
-<input type="number" step="0.05" id="volfrac" value="0.90" min="0.05" max="1.00" style="width: 50%;">
-<input type="number" id="iterations" value="20" min="1" style="width: 50%;">
+<input type="number" step="0.05" id="volfrac" value="0.35" min="0.05" max="1.00" style="width: 50%;">
+<input type="number" id="iterations" value="50" min="1" style="width: 50%;">
 </div>
 <p style="font-size: 0.70rem; color: #888888; line-height: 1.45; margin: 4px 0 0 0;">
 Volume fraction sets the target proportion of the domain kept as solid
-material (0.90 = 90% by volume). Iterations sets how many SIMP
+material (0.35 = 35% by volume). Iterations sets how many SIMP
 optimisation passes run — more iterations generally converge to a
 cleaner, more resolved topology at the cost of longer solve time.
 </p>
 </div>
 <div class="checkbox-group" style="margin-top: 2px;">
 <label>
-<input type="checkbox" id="self_weight_toggle" checked>
+<input type="checkbox" id="self_weight_toggle">
 Include Self-Weight (Dead Load)
 </label>
 </div>
