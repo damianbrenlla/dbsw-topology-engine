@@ -1,6 +1,14 @@
 # Test scope
 
-`test_audit_fixes.py` verifies the accuracy-audit corrections:
+Run the complete regression suite from the repository root:
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+## Existing audit regression tests
+
+`test_audit_fixes.py` covers:
 
 - Isosurface half-element offset, including full-density geometry and volume retention.
 - Exact filter/projection chain rule, including passive regions.
@@ -11,15 +19,24 @@
 - Projected optimiser convergence, binarisation, and physical-volume constraint.
 - Cantilever connectivity, thresholded compliance, volume retention, and settling.
 
-These are regression and validation checks. They are **not** a full Eurocode
-design-code verification suite.
+## Additional structural validation benchmarks
 
-## Planned validation benchmarks
+`test_validation_benchmarks.py` adds:
 
-When the solver is next modified, add a separate benchmark class covering:
+- **Simply supported beam:** qualitative 3D topology connectivity from the applied load to both support regions, physical/thresholded volume, and finite compliance relative to a full-solid reference.
+- **Anisotropic line support:** verifies nearest-node snapping on a mesh with unequal `dx`, `dy`, and `dz`, and checks the exact restrained DOFs.
+- **Self-weight on/off:** verifies total gravity load from unit weight and checks that enabling self-weight increases downward displacement in a simple cantilever.
 
-- Simply supported beam: qualitative topology validation.
-- Anisotropic mesh with line support: DOF-capture regression.
-- Self-weight on/off: displacement-scale and mass-loading validation.
+## Interpretation and limitations
 
-These benchmarks complement the audit regression tests; they do not replace them.
+These are software regression and numerical plausibility checks. They are **not** a full Eurocode design-code verification suite and do not establish:
+
+- design resistance or member stability;
+- mesh-independent optimality for arbitrary geometries;
+- validity of every support/load configuration;
+- suitability of the generated topology for construction;
+- reliability for every material model or nonlinear response.
+
+The simply supported beam is a qualitative topology benchmark, not an analytical validation of every stress or displacement component. The self-weight test checks the static load vector and response direction/magnitude trend, not a complete mass-model validation across all density fields.
+
+A passing suite means the tested code paths satisfy the stated regression checks. It is not proof of universal engineering validity.
