@@ -539,7 +539,7 @@ Include Self-Weight (Dead Load)
 </div>
 <div class="control-group">
 <label style="font-size: 0.72rem;">No-tension weight</label>
-<input type="number" step="0.5" id="notension_weight" value="3.0" min="0" max="20" title="Extra penalty on tensile zones (concrete / masonry / stone)">
+<input type="number" step="0.5" id="notension_weight" value="0.0" min="0" max="20" title="Extra penalty on tensile zones (concrete / masonry / stone)">
 </div>
 <div class="checkbox-group">
 <label>
@@ -1620,7 +1620,7 @@ penal_final: parseFloat(document.getElementById('penal_final').value) || 3.0,
 penal_step: parseFloat(document.getElementById('penal_step').value) || 0.5,
 rmin_mm: parseFloat(document.getElementById('rmin_mm').value) || 150.0,
 move_limit: parseFloat(document.getElementById('move_limit').value) || 0.2,
-notension_weight: parseFloat(document.getElementById('notension_weight').value) || 3.0,
+notension_weight: Number.isFinite(parseFloat(document.getElementById('notension_weight').value)) ? parseFloat(document.getElementById('notension_weight').value) : 0.0,
 record_density_history: document.getElementById('record_density_history').checked
 };
 worker.postMessage({ action: 'solve', payload: payload });
