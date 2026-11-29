@@ -310,6 +310,12 @@ class TopologyOptimiser3DCompliance:
         """Back-propagate d(f)/d(x_physical) to d(f)/d(x_design)."""
         dproj = self.project_derivative(self.filter_density(xd), beta)
         g = np.asarray(dfun_dx_phys, dtype=float) * dproj / self.filter_Hsum
+        # Passive elements are overridden to constants (solid/void) in
+        # physical_density(), so their physical density does not depend on the
+        # design variables: their derivative is exactly zero. Without this the
+        # objective and volume sensitivities of passive cells leaked into
+        # neighbouring free design variables (largest next to supports/loads).
+        g = np.where(self.domain.passive_mask == -1.0, g, 0.0)
         return fftconvolve(g, self.filter_kernel, mode="same")
 
     def filter_sensitivity(self, dc, x):
