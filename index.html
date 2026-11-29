@@ -1540,8 +1540,14 @@ status.style.color = "#000000";
 status.style.borderLeftColor = "#000000";
 var filterInfo = data.data.filter_radius_applied_mm != null
 ? " | Filter " + Number(data.data.filter_radius_applied_mm).toFixed(1) + " mm" : "";
+var convInfo = (data.data.converged === true) ? " | Converged"
+: (data.data.converged === false ? " | Not converged (try more iterations)" : "");
+var thrInfo = (data.data.thresholded_compliance != null)
+? " | C(0/1 design) " + Number(data.data.thresholded_compliance).toExponential(2) +
+" at V=" + (100 * Number(data.data.thresholded_volume_fraction)).toFixed(1) + "%"
+: "";
 status.innerText = "Optimisation complete in " + (data.data.solve_time_s || "?") + "s [" +
-(data.data.material_name || "") + "]" + filterInfo + ". Rendering...";
+(data.data.material_name || "") + "]" + filterInfo + convInfo + thrInfo + ". Rendering...";
 toggleRenderModeUI();
 reRenderMesh();
 updateReactionVisuals();
