@@ -46,7 +46,7 @@ let pyodide = null;
 const DEFAULT_PENAL_INIT = 1.0;
 const DEFAULT_PENAL_FINAL = 3.0;
 const DEFAULT_PENAL_STEP = 0.5;
-const DEFAULT_NOTENSION_WEIGHT = 3.0;
+const DEFAULT_NOTENSION_WEIGHT = 0.0;
 const DEFAULT_RMIN_MM = 150.0;
 const DEFAULT_MOVE_LIMIT = 0.2;
 
@@ -286,14 +286,16 @@ U, K_global, free_dofs = opt.assemble_and_solve_static(opt.x, include_self_weigh
 dc = opt.compute_compliance_sensitivity(
     U, opt.x, include_self_weight=include_self_weight
 )
-dc_filtered = opt.filter_sensitivity(dc, opt.x)
-
 # The no-tension term is retained as an explicitly heuristic material
 # preference; it is not a consistent derivative of the compliance objective.
 if is_notension_material and NOTENSION_WEIGHT > 0.0:
+    # combine_notension_sensitivity applies the spatial filter itself.
+    # Pass the raw compliance derivative to avoid filtering twice.
     dc_filtered = opt.combine_notension_sensitivity(
-        dc_filtered, opt.compute_notension_penalty(U), opt.x
+        dc, opt.compute_notension_penalty(U), opt.x
     )
+else:
+    dc_filtered = opt.filter_sensitivity(dc, opt.x)
 
 opt.x = opt.optimality_criteria_update(dc_filtered, move_limit=MOVE_LIMIT)
 
