@@ -560,107 +560,105 @@ class TopologyOptimiser3DCompliance:
         return U, K, free
 
     def compute_reactions(self, U, K, x=None, include_self_weight=False):
-        """Recover residual reaction forces at restrained DOFs and aggregate by support group.
+        """Recover restrained-DOF reactions and assign each support DOF once.
 
-        Reaction residual R = K U - F  (positive R means the support pushes the
-        structure in that direction; the force the structure exerts on the support
-        is -R).  Values are returned in Newtons and millimetre coordinates.
-
-        Returns a dict with:
-          - global_applied_N: [Fx, Fy, Fz] total applied load (incl. self-weight)
-          - global_reaction_N: [Rx, Ry, Rz] total reaction exerted by supports on structure
-            (should balance the applied load)
-          - equilibrium_residual_N: global_applied_N + global_reaction_N
-          - groups: list of per-support-group resultants and optional nodal detail
+        Reaction residual R = K U - F. Overlapping support groups can share
+        nodes or restrained components; each restrained node/component is
+        therefore allocated to the first registered support group that owns
+        it. This prevents duplicate reaction resultants and moments.
         """
+        U = np.asarray(U, dtype=float)
+        if U.shape != (self.domain.ndof,) or not np.all(np.isfinite(U)):
+            raise ValueError("Displacement vector is invalid for reaction recovery.")
         F = self.domain.F.copy()
         if include_self_weight:
-            # Reactions must use the exact density field used for the final
-            # static solve. Using self.x here is correct for the final solve,
-            # but accepting x explicitly prevents future callers from
-            # accidentally recovering reactions from a stale density field.
             reaction_x = self.x if x is None else np.asarray(x, dtype=float)
             F = F + self.compute_self_weight_vector(reaction_x)
 
-        # Residual at every DOF; free DOFs are numerically ~0 after a good solve.
-        R = K.dot(U) - F
+        R = np.asarray(K.dot(U) - F, dtype=float)
+        if not np.all(np.isfinite(R)):
+            raise RuntimeError("Reaction recovery produced non-finite residual forces.")
 
-        # Global sums (N)
+        fixed = np.unique(self.domain.fixed_dofs).astype(int)
+        restrained_R = np.zeros_like(R)
+        restrained_R[fixed] = R[fixed]
         global_applied = [
-            float(F[0::3].sum()),
-            float(F[1::3].sum()),
-            float(F[2::3].sum()),
+            float(F[0::3].sum()), float(F[1::3].sum()), float(F[2::3].sum())
         ]
         global_reaction = [
-            float(R[0::3].sum()),
-            float(R[1::3].sum()),
-            float(R[2::3].sum()),
+            float(restrained_R[0::3].sum()),
+            float(restrained_R[1::3].sum()),
+            float(restrained_R[2::3].sum()),
         ]
 
         groups_out = []
+        assigned_dofs = set()
+        ny1 = self.domain.ny + 1
+        nz1 = self.domain.nz + 1
+        stride_x = ny1 * nz1
+        fixed_set = set(int(d) for d in fixed)
+
         for grp in getattr(self.domain, "support_groups", []) or []:
-            nodes = grp.get("nodes", [])
-            if not nodes:
-                continue
+            group_axes = set(grp.get("dofs", "xyz"))
             rx = ry = rz = 0.0
+            mx = my = mz = 0.0
             nodal = []
-            for node in nodes:
-                fx = float(R[3 * node])
-                fy = float(R[3 * node + 1])
-                fz = float(R[3 * node + 2])
-                rx += fx
-                ry += fy
-                rz += fz
-                # Node coordinates from index (regular grid)
-                # node = ix*(ny+1)*(nz+1) + iy*(nz+1) + iz  — recover via reshape
+            assigned_nodes = set()
+
+            ox, oy, oz = (float(v) for v in grp["origin_xyz"])
+            for node in grp.get("nodes", []):
+                node = int(node)
+                ix = node // stride_x
+                rem = node % stride_x
+                iy = rem // nz1
+                iz = rem % nz1
+                px, py, pz = ix * self.domain.dx, iy * self.domain.dy, iz * self.domain.dz
+                fx = fy = fz = 0.0
+                components = []
+                for axis, dof, key in (
+                    ("x", 3 * node, "Fx"),
+                    ("y", 3 * node + 1, "Fy"),
+                    ("z", 3 * node + 2, "Fz"),
+                ):
+                    if axis not in group_axes or dof not in fixed_set or dof in assigned_dofs:
+                        continue
+                    assigned_dofs.add(dof)
+                    components.append(key)
+                    if axis == "x":
+                        fx = float(R[dof]); rx += fx
+                    elif axis == "y":
+                        fy = float(R[dof]); ry += fy
+                    else:
+                        fz = float(R[dof]); rz += fz
+
+                if not components:
+                    continue
+                assigned_nodes.add(node)
                 nodal.append({
-                    "node": int(node),
-                    "Fx": fx,
-                    "Fy": fy,
-                    "Fz": fz,
+                    "node": node, "x": float(px), "y": float(py), "z": float(pz),
+                    "Fx": fx, "Fy": fy, "Fz": fz,
+                    "active_components": components,
+                })
+                dx, dy, dz = px - ox, py - oy, pz - oz
+                mx += dy * fz - dz * fy
+                my += dz * fx - dx * fz
+                mz += dx * fy - dy * fx
+
+            if nodal:
+                groups_out.append({
+                    "id": grp["id"],
+                    "type": grp["type"],
+                    "dofs": grp["dofs"],
+                    "origin_xyz": [ox, oy, oz],
+                    "resultant_N": [rx, ry, rz],
+                    "moment_Nmm": [mx, my, mz],
+                    "n_nodes": len(assigned_nodes),
+                    "nodal": nodal,
                 })
 
-            # Recover origin (already stored) and optional moment about origin.
-            # Node index layout: node = ix*(ny+1)*(nz+1) + iy*(nz+1) + iz
-            ox, oy, oz = grp["origin_xyz"]
-            mx = my = mz = 0.0
-            nyn1 = self.domain.ny + 1
-            nzn1 = self.domain.nz + 1
-            stride_x = nyn1 * nzn1
-            for entry in nodal:
-                n = entry["node"]
-                ix = n // stride_x
-                rem = n % stride_x
-                iy = rem // nzn1
-                iz = rem % nzn1
-                px = ix * self.domain.dx
-                py = iy * self.domain.dy
-                pz = iz * self.domain.dz
-                entry["x"] = float(px)
-                entry["y"] = float(py)
-                entry["z"] = float(pz)
-                dx, dy, dz = px - ox, py - oy, pz - oz
-                mx += dy * entry["Fz"] - dz * entry["Fy"]
-                my += dz * entry["Fx"] - dx * entry["Fz"]
-                mz += dx * entry["Fy"] - dy * entry["Fx"]
-
-            groups_out.append({
-                "id": grp["id"],
-                "type": grp["type"],
-                "dofs": grp["dofs"],
-                "origin_xyz": [float(ox), float(oy), float(oz)],
-                "resultant_N": [rx, ry, rz],
-                "moment_Nmm": [mx, my, mz],
-                "n_nodes": len(nodes),
-                "nodal": nodal,
-            })
-
         equilibrium_residual = [
-            global_applied[0] + global_reaction[0],
-            global_applied[1] + global_reaction[1],
-            global_applied[2] + global_reaction[2],
+            global_applied[i] + global_reaction[i] for i in range(3)
         ]
-
         return {
             "global_applied_N": global_applied,
             "global_reaction_N": global_reaction,
