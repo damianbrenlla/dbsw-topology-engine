@@ -69,6 +69,22 @@ class IsosurfaceGeometryTests(unittest.TestCase):
             self.assertAlmostEqual(isosurface.trilinear_nodal(grid, q, nx, ny, nz), p - 0.5)
 
 
+class StressColourSamplingTests(unittest.TestCase):
+    def test_surface_vertices_ignore_void_neighbours(self):
+        # solid block with constant stress 100 MPa surrounded by void (stress 0)
+        n = (8, 4, 4)
+        stress = np.zeros(n)
+        dens = np.full(n, 0.001)
+        stress[2:6] = 100.0
+        dens[2:6] = 1.0
+        rng = np.random.default_rng(0)
+        # vertices on the block surface (padded coords, between solid and void cells)
+        verts = np.column_stack([rng.uniform(2.5, 6.5, 200), rng.uniform(1.0, 4.0, 200), rng.uniform(1.0, 4.0, 200)])
+        verts[:, 0] = np.where(rng.random(200) < 0.5, 2.5, 6.5)  # exactly on the faces
+        s = isosurface.sample_solid_weighted(stress, dens, verts)
+        np.testing.assert_allclose(s, 100.0, rtol=1e-3)
+
+
 class FilterAndProjectionTests(unittest.TestCase):
     def setUp(self):
         self.domain = Domain3D(Lx=600.0, Ly=100.0, Lz=200.0, nx=6, ny=2, nz=4)

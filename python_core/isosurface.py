@@ -80,3 +80,25 @@ def trilinear_nodal(grid, q, nx, ny, nz):
     c = c[0] * (1 - tx) + c[1] * tx
     c = c[0] * (1 - ty) + c[1] * ty
     return float(c[0] * (1 - tz) + c[1] * tz)
+
+
+def sample_solid_weighted(field, density, verts_padded, solid_threshold=0.5):
+    """Interpolate an element-centred field at marching-cubes vertices.
+
+    verts_padded are in padded-grid coordinates, where integer index p + 1 is the
+    centre of element p. Void elements carry ~zero stress, so they are excluded
+    from the interpolation (weights = 1 where density >= solid_threshold, with
+    a smooth ramp below); the result is a weighted average of nearby SOLID
+    elements only. Nearest-element sampling flipped between solid and void
+    neighbours from vertex to vertex and produced speckled colours.
+    """
+    from scipy.ndimage import map_coordinates
+
+    f = np.pad(np.asarray(field, dtype=float), PAD, mode="edge")
+    d = np.asarray(density, dtype=float)
+    w = np.pad(np.clip(d / solid_threshold, 0.0, 1.0) ** 4, PAD, mode="edge")
+    coords = np.asarray(verts_padded, dtype=float).T
+    num = map_coordinates(f * w, coords, order=1, mode="nearest")
+    den = map_coordinates(w, coords, order=1, mode="nearest")
+    nearest = map_coordinates(f, coords, order=0, mode="nearest")
+    return np.where(den > 1e-6, num / np.maximum(den, 1e-12), nearest)
