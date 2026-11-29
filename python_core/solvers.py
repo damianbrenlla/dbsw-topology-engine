@@ -14,10 +14,10 @@ class TopologyOptimiser3DCompliance:
     def __init__(
         self,
         domain: Domain3D,
-        volfrac: float = 0.3,
+        volfrac: float = 0.35,
         penal_k: float = 3.0,
         rmin_mm: float = 150.0,
-        notension_weight: float = 3.0,
+        notension_weight: float = 0.0,
     ):
         self.domain = domain
         self.volfrac = float(volfrac)
@@ -27,11 +27,11 @@ class TopologyOptimiser3DCompliance:
         self.requested_rmin_mm = float(rmin_mm)
         if not np.isfinite(self.requested_rmin_mm) or self.requested_rmin_mm <= 0.0:
             raise ValueError("Sensitivity filter radius must be a finite positive value.")
-        # A filter radius smaller than the coarsest element spacing excludes
-        # the adjacent element in that direction entirely. Use a meaningful
-        # physical radius (1.5 element widths) rather than silently running
-        # an effectively unfiltered optimisation in that direction.
-        self.minimum_rmin_mm = 1.5 * max(domain.dx, domain.dy, domain.dz)
+
+        # Use geometric-mean spacing instead of max(dx, dy, dz) so anisotropic
+        # meshes (e.g. thin walls/beams) do not over-smooth across their thin axes.
+        char_spacing = float((domain.dx * domain.dy * domain.dz) ** (1.0 / 3.0))
+        self.minimum_rmin_mm = 1.5 * char_spacing
         self.rmin_mm = max(self.requested_rmin_mm, self.minimum_rmin_mm)
         self.notension_weight = float(notension_weight)
 
@@ -39,7 +39,6 @@ class TopologyOptimiser3DCompliance:
         self.Emin = 1e-9 * self.Emax
         self.f_yd = float(domain.f_d)  # Design strength (MPa)
 
-        # Fix: Start baseline analysis domain at 1.0 (100% solid)
         self.x = np.ones((domain.nx, domain.ny, domain.nz))
 
         solid_mask = domain.passive_mask == 1.0
@@ -184,15 +183,10 @@ class TopologyOptimiser3DCompliance:
             B_0[5, 3 * i] = dN_dx_0[i, 2]
             B_0[5, 3 * i + 2] = dN_dx_0[i, 0]
 
-        U_elem = U[self.edof_vec]  # (Nelem, 24) in mm
-        strains = U_elem @ B_0.T  # (Nelem, 6)
-        raw_stresses = strains @ self.D_mat.T  # full-density constitutive stress (MPa)
+        U_elem = U[self.edof_vec]
+        strains = U_elem @ B_0.T
+        raw_stresses = strains @ self.D_mat.T
 
-        # The FE equilibrium model uses the SIMP effective constitutive tensor
-        # E_eff(x) D, so its consistent homogenised Cauchy stress is
-        # E_eff(x) D epsilon. Do not report the full-density D epsilon in
-        # grey/void elements: that would overstate the stress carried by the
-        # ersatz material and make the contour inconsistent with K(x).
         x_flat = np.asarray(self.x, dtype=float).reshape(-1)
         E_factor = (self.Emin / self.Emax) + (x_flat ** self.penal_k) * (
             1.0 - self.Emin / self.Emax
@@ -200,12 +194,8 @@ class TopologyOptimiser3DCompliance:
         raw_stresses *= E_factor[:, np.newaxis]
 
         elem_stresses_mpa = np.zeros(self.domain.n_elems)
-
         for e in range(self.domain.n_elems):
-            stress_vec = raw_stresses[e, :]
-            elem_stresses_mpa[e] = self.evaluate_signed_element_stresses(
-                stress_vec
-            )
+            elem_stresses_mpa[e] = self.evaluate_signed_element_stresses(raw_stresses[e, :])
 
         return elem_stresses_mpa
 
@@ -217,9 +207,7 @@ class TopologyOptimiser3DCompliance:
 
     def _precompute_indexing(self):
         nx, ny, nz = self.domain.nx, self.domain.ny, self.domain.nz
-        nodenrs = np.arange(self.domain.n_nodes).reshape(
-            (nx + 1, ny + 1, nz + 1)
-        )
+        nodenrs = np.arange(self.domain.n_nodes).reshape((nx + 1, ny + 1, nz + 1))
 
         edof_vec = np.zeros((self.domain.n_elems, 24), dtype=int)
         el = 0
@@ -247,9 +235,14 @@ class TopologyOptimiser3DCompliance:
         self.jK = np.kron(edof_vec, np.ones((1, 24), dtype=int)).flatten()
 
     def _precompute_filter_kernel(self):
-        rx_vox = int(np.ceil(self.rmin_mm / self.domain.dx))
-        ry_vox = int(np.ceil(self.rmin_mm / self.domain.dy))
-        rz_vox = int(np.ceil(self.rmin_mm / self.domain.dz))
+        # Build an ellipsoid kernel in voxel units scaled to each axis's physical
+        # resolution, capped so thin dimensions never blur across the entire section.
+        char_spacing = float((self.domain.dx * self.domain.dy * self.domain.dz) ** (1.0 / 3.0))
+        r_vox = max(1.5, self.rmin_mm / char_spacing)
+
+        rx_vox = min(int(np.ceil(r_vox)), max(1, self.domain.nx // 3))
+        ry_vox = min(int(np.ceil(r_vox)), max(1, self.domain.ny // 3))
+        rz_vox = min(int(np.ceil(r_vox)), max(1, self.domain.nz // 3))
 
         px, py, pz = np.meshgrid(
             np.arange(-rx_vox, rx_vox + 1),
@@ -258,13 +251,13 @@ class TopologyOptimiser3DCompliance:
             indexing="ij",
         )
 
-        dist_mm = np.sqrt(
-            (px * self.domain.dx) ** 2 +
-            (py * self.domain.dy) ** 2 +
-            (pz * self.domain.dz) ** 2
+        dist_vox = np.sqrt(
+            (px / max(rx_vox, 1)) ** 2 +
+            (py / max(ry_vox, 1)) ** 2 +
+            (pz / max(rz_vox, 1)) ** 2
         )
 
-        self.filter_kernel = np.maximum(0.0, self.rmin_mm - dist_mm)
+        self.filter_kernel = np.maximum(0.0, 1.0 - dist_vox)
 
         ones_grid = np.ones((self.domain.nx, self.domain.ny, self.domain.nz))
         self.filter_Hsum = fftconvolve(ones_grid, self.filter_kernel, mode="same")
@@ -284,7 +277,9 @@ class TopologyOptimiser3DCompliance:
 
         vol_elem = self.domain.dx * self.domain.dy * self.domain.dz
         x_flat = x.flatten()
-        elem_weight_n = self.domain.gamma_n_mm3 * vol_elem * x_flat
+        # Smooth density cutoff avoids parasitic gravity loads on near-void elements
+        mass_factor = np.where(x_flat > 0.1, x_flat, x_flat ** 2)
+        elem_weight_n = self.domain.gamma_n_mm3 * vol_elem * mass_factor
         node_weight_n = elem_weight_n / 8.0
 
         z_dofs = self.edof_vec[:, 2::3]
@@ -293,38 +288,33 @@ class TopologyOptimiser3DCompliance:
         return Fsw
 
     def compute_compliance_sensitivity(self, U, x, include_self_weight=False):
-        """Return dC/dx for compliance, including density-dependent self-weight.
-
-        For C = F(x)^T U and K(x)U = F(x), the derivative is
-        2 U^T dF/dx - U^T dK/dx U. The stiffness term is the standard SIMP
-        energy derivative; the first term is required when self-weight is
-        included because the gravity load is proportional to element density.
-        """
+        """Return dC/dx for compliance, including stabilized density-dependent self-weight."""
         x = np.asarray(x, dtype=float)
+        x_flat = x.reshape(-1)
         U_elem = U[self.edof_vec]
         element_energy = np.sum((U_elem @ self.KE) * U_elem, axis=1)
-        # KE already contains the full-material modulus Emax. Since the
-        # assembled SIMP stiffness is
-        #   K(x) = [Emin/Emax + x**p * (1 - Emin/Emax)] * KE,
-        # its derivative therefore carries the dimensionless factor
-        # (1 - Emin/Emax), NOT (Emax - Emin). Multiplying by the latter
-        # would apply the modulus a second time and mis-scale the
-        # density-dependent self-weight derivative relative to stiffness.
+
         dc = (
             -self.penal_k
-            * np.power(np.maximum(x.reshape(-1), 1e-3), self.penal_k - 1.0)
+            * np.power(np.maximum(x_flat, 1e-3), self.penal_k - 1.0)
             * (1.0 - self.Emin / self.Emax)
             * element_energy
         )
+
         if include_self_weight and self.domain.gamma_n_mm3 > 0.0:
             element_volume = self.domain.dx * self.domain.dy * self.domain.dz
-            nodal_dFz_dx = -self.domain.gamma_n_mm3 * element_volume / 8.0
+            dmass_dx = np.where(x_flat > 0.1, 1.0, 2.0 * x_flat)
+            nodal_dFz_dx = -self.domain.gamma_n_mm3 * element_volume * dmass_dx / 8.0
             dC_load = 2.0 * nodal_dFz_dx * np.sum(U_elem[:, 2::3], axis=1)
+            # Only penalize downward self-weight deflection (dC_load > 0); ignore upward
+            # ballast artifacts (dC_load < 0).
+            dC_load = np.maximum(dC_load, 0.0)
             dc = dc + dC_load
+
         return dc.reshape(x.shape)
 
     def optimality_criteria_update(self, dc, move_limit=0.2, max_iterations=100):
-        """Bounded OC update with an adaptive multiplier bracket."""
+        """Bounded OC update with smooth positive-sensitivity handling and adaptive bracketing."""
         x = np.asarray(self.x, dtype=float)
         passive_solid = self.domain.passive_mask == 1.0
         passive_void = self.domain.passive_mask == 0.0
@@ -336,10 +326,6 @@ class TopologyOptimiser3DCompliance:
         if not np.any(free):
             return x.copy()
 
-        # At a requested volume fraction of 1.0, every designable element
-        # must remain solid. Do not let the OC multiplier/bisection treat the
-        # volume constraint as merely an upper bound and erode material.
-        # Explicit passive void regions remain void by definition.
         if self.volfrac >= 1.0 - 1e-12:
             x[free] = 1.0
             x[passive_solid] = 1.0
@@ -355,10 +341,7 @@ class TopologyOptimiser3DCompliance:
         lower[passive_solid] = upper[passive_solid] = 1.0
         lower[passive_void] = upper[passive_void] = 0.001
 
-        # If the current iterate and move bound make the target unreachable,
-        # relax only the lower move bound enough to restore feasibility.
         if float(np.sum(lower)) > target_volume + 1e-8:
-            # Leave a tiny numerical margin so the relaxed lower-bound sum is strictly feasible.
             available = target_volume - fixed_volume - 1e-8 * max(1.0, target_volume)
             nfree = int(np.count_nonzero(free))
             if available < 0.001 * nfree - 1e-8:
@@ -371,7 +354,16 @@ class TopologyOptimiser3DCompliance:
         dc_flat = np.asarray(dc, dtype=float).reshape(x.shape)
         if not np.all(np.isfinite(dc_flat)):
             raise ValueError("OC sensitivities contain non-finite values.")
-        ratio_numerator = np.maximum(-dc_flat, 1e-30)
+
+        neg_dc = np.maximum(-dc_flat, 0.0)
+        pos_dc = np.maximum(dc_flat, 0.0)
+        scale_ref = max(float(np.median(neg_dc[free])) if np.any(free) else 1.0, 1e-30)
+        ratio_numerator = np.where(
+            dc_flat < 0.0,
+            neg_dc,
+            (scale_ref * 1e-3) / (1.0 + pos_dc / scale_ref),
+        )
+        ratio_numerator = np.maximum(ratio_numerator, 1e-30)
 
         def candidate_for(multiplier):
             ratio = np.sqrt(ratio_numerator / max(float(multiplier), 1e-300))
@@ -380,7 +372,6 @@ class TopologyOptimiser3DCompliance:
             candidate[passive_void] = 0.001
             return candidate
 
-        # Adapt the upper bracket to the actual sensitivity magnitude.
         multiplier_low = 0.0
         multiplier_high = max(float(np.max(ratio_numerator)), 1.0)
         candidate = candidate_for(multiplier_high)
@@ -414,12 +405,13 @@ class TopologyOptimiser3DCompliance:
 
     @staticmethod
     def continuation_penalisation(iteration, total_iterations, penal_init, penal_final, penal_step):
-        """Smoothly traverse SIMP penalisation stages without abrupt iteration jumps."""
+        """Ramp SIMP penalisation over the first 75% of iterations, holding penal_final for the rest."""
         start = float(penal_init)
         finish = float(penal_final)
         step = float(penal_step)
         count = max(1, int(np.ceil((finish - start) / step)))
-        progress = np.clip(float(iteration) / max(int(total_iterations) - 1, 1), 0.0, 1.0)
+        ramp_iters = max(1, int(0.75 * max(int(total_iterations) - 1, 1)))
+        progress = np.clip(float(iteration) / ramp_iters, 0.0, 1.0)
         stage_position = progress * count
         stage_index = min(int(np.floor(stage_position)), count - 1)
         local_progress = stage_position - stage_index
@@ -428,12 +420,6 @@ class TopologyOptimiser3DCompliance:
         return min(finish, value)
 
     def combine_notension_sensitivity(self, compliance_sensitivity, notension_penalty, x):
-        """Add a bounded, scale-consistent and spatially filtered no-tension preference.
-
-        The stress heuristic is dimensionless after division by the elastic modulus
-        scale, then scaled by a robust compliance-sensitivity reference. This avoids
-        mixing MPa directly with the compliance derivative's different units.
-        """
         base = np.asarray(compliance_sensitivity, dtype=float)
         penalty = np.asarray(notension_penalty, dtype=float)
         density = np.asarray(x, dtype=float)
@@ -450,38 +436,21 @@ class TopologyOptimiser3DCompliance:
             return base.copy()
         modulus_scale = max(self.Emax - self.Emin, 1e-30)
         dimensionless_penalty = np.maximum(penalty, 0.0) / modulus_scale
-        # OC assumes a negative objective derivative for material that should
-        # be retained. Adding a positive tension penalty directly to the
-        # negative compliance derivative can flip its sign; optimality_criteria_update
-        # then clips it to 1e-30 and drives that element straight to its lower
-        # density bound. This creates artificial holes (often across the
-        # tensile half of a bending member). Treat the heuristic as a bounded
-        # reduction in the incentive to retain tensile material, while
-        # preserving the sign of the underlying compliance derivative.
         penalty_factor = 1.0 / (1.0 + np.minimum(dimensionless_penalty, 1.0e6))
         combined = base * penalty_factor
         return self.filter_sensitivity(combined, density)
 
     def compute_notension_penalty(self, U):
         elem_stress = self.recover_element_stress_field(U)
-        stress_grid = elem_stress.reshape(
-            (self.domain.nx, self.domain.ny, self.domain.nz)
-        )
+        stress_grid = elem_stress.reshape((self.domain.nx, self.domain.ny, self.domain.nz))
         tension_part_mpa = np.maximum(stress_grid, 0.0)
-        penalty = (
+        return (
             self.notension_weight
             * (tension_part_mpa / max(self.f_yd, 1e-6))
             * (self.Emax - self.Emin)
         )
-        return penalty
 
     def assemble_and_solve_static(self, x, include_self_weight=False):
-        """Assemble and solve linear static equilibrium with verified convergence.
-
-        CG is attempted first with diagonal preconditioning. A direct sparse
-        solve is used as a fallback, but neither route is accepted unless the
-        displacement and free-DOF residuals are finite and satisfy tolerance.
-        """
         ndof = self.domain.ndof
         x = np.asarray(x, dtype=float)
         if x.shape != (self.domain.nx, self.domain.ny, self.domain.nz):
@@ -554,7 +523,7 @@ class TopologyOptimiser3DCompliance:
                 raise RuntimeError(
                     "Constrained stiffness system failed: iterative solve did not converge "
                     f"and direct sparse solve failed ({exc}). Check for a mechanism, "
-                    "insufficient restraints, disconnected material or severe ill-conditioning.{detail}"
+                    f"insufficient restraints, disconnected material or severe ill-conditioning.{detail}"
                 ) from exc
 
         if not np.all(np.isfinite(u_free)):
@@ -571,13 +540,6 @@ class TopologyOptimiser3DCompliance:
         return U, K, free
 
     def compute_reactions(self, U, K, x=None, include_self_weight=False):
-        """Recover restrained-DOF reactions and assign each support DOF once.
-
-        Reaction residual R = K U - F. Overlapping support groups can share
-        nodes or restrained components; each restrained node/component is
-        therefore allocated to the first registered support group that owns
-        it. This prevents duplicate reaction resultants and moments.
-        """
         U = np.asarray(U, dtype=float)
         if U.shape != (self.domain.ndof,) or not np.all(np.isfinite(U)):
             raise ValueError("Displacement vector is invalid for reaction recovery.")
