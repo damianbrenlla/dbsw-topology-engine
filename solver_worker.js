@@ -413,19 +413,14 @@ else:
 
 sigma_max_abs = max(abs(sigma_max_tens), abs(sigma_max_comp))
 
-if len(vertex_deflections_mm) > 0:
-    u_max = float(np.max(np.abs(vertex_deflections_mm)))
-    u_max_x = float(np.max(np.abs(vertex_ux_mm)))
-    u_max_y = float(np.max(np.abs(vertex_uy_mm)))
-    u_max_z = float(np.max(np.abs(vertex_uz_mm)))
-else:
-    u_max = float(np.max(disp_mags)) if len(disp_mags) else 0.0
-    u_max_x = float(np.max(np.abs(U_nodes[:, 0]))) if len(U_nodes) else 0.0
-    u_max_y = float(np.max(np.abs(U_nodes[:, 1]))) if len(U_nodes) else 0.0
-    u_max_z = float(np.max(np.abs(U_nodes[:, 2]))) if len(U_nodes) else 0.0
+# Report true FE nodal maxima, not surface-sampled maxima.
+u_max = u_nodal_max
+u_max_x = u_nodal_max_x
+u_max_y = u_nodal_max_y
+u_max_z = u_nodal_max_z
 
 # Reaction recovery (residual forces at restrained DOFs, grouped by support)
-reactions = opt.compute_reactions(U_final, K_final, include_self_weight=include_self_weight)
+reactions = opt.compute_reactions(U_final, K_final, x=opt.x, include_self_weight=include_self_weight)
 
 elapsed_time = time.time() - t0
 
@@ -446,6 +441,10 @@ json.dumps({
     "u_max_x": u_max_x,
     "u_max_y": u_max_y,
     "u_max_z": u_max_z,
+    "u_nodal_max_x": u_nodal_max_x,
+    "u_nodal_max_y": u_nodal_max_y,
+    "u_nodal_max_z": u_nodal_max_z,
+    "u_nodal_max": u_nodal_max,
     "f_k": mat_props["f_k"],
     "f_d": mat_props["f_d"],
     "material_name": mat_props["material_name"],
@@ -456,6 +455,11 @@ json.dumps({
     "filter_radius_requested_mm": opt.requested_rmin_mm,
     "filter_radius_applied_mm": opt.rmin_mm,
     "density_history_frames": n_history,
+    "applied_load_N": [
+        float(domain.F[0::3].sum()),
+        float(domain.F[1::3].sum()),
+        float(domain.F[2::3].sum())
+    ],
     "reactions": reactions,
 })
             `);
