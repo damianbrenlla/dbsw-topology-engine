@@ -561,7 +561,7 @@ These control the SIMP continuation schedule, filter size, update aggressiveness
 <option value="deflection_x">Displacement Map Ux</option>
 <option value="deflection_y">Displacement Map Uy</option>
 <option value="deflection_z">Displacement Map Uz</option>
-<option value="ec3_stress">Stress Map (Tension)</option>
+<option value="ec3_stress">SIMP Effective Stress Map (MPa)</option>
 </select>
 </div>
 <div id="stress_thresholds_div" class="control-group" style="margin-top: 4px; display: none;">
@@ -570,6 +570,9 @@ Interactive Stress Palette Faders
 </label>
 <p style="font-size: 0.68rem; color: #888888; margin: 0 0 4px 0; line-height: 1.3;">
 Adjust limits between 0.01 MPa and calculated peaks. Elements outside range render in Studio Grey.
+</p>
+<p style="font-size: 0.68rem; color: #888888; margin: 0 0 4px 0; line-height: 1.3;">
+Stress is recovered from the linear-elastic SIMP effective constitutive model, including its density interpolation. It is an analysis contour, not a Eurocode resistance or member verification.
 </p>
 <div style="display: flex; flex-direction: column; gap: 8px; background: #f9f9f9; padding: 8px; border: 1px solid #e5e5e5;">
 <div>
@@ -1977,7 +1980,7 @@ document.getElementById('lbl-000').innerText = "0.0 mm";
 } else {
 var activeMaxComp = -Math.abs(parseFloat(document.getElementById('stress_comp_slider').value) || Math.abs(currentSigmaMaxComp));
 var activeMaxTens = parseFloat(document.getElementById('stress_tens_slider').value) || currentSigmaMaxTens;
-legendTitle.innerText = "Tensile Stress (MPa)";
+legendTitle.innerText = "SIMP Effective Tensile Stress (MPa)";
 document.getElementById('lbl-100').innerText = "+" + activeMaxTens.toFixed(2) + " MPa";
 document.getElementById('lbl-075').innerText = "+" + (activeMaxTens * 0.75).toFixed(2) + " MPa";
 document.getElementById('lbl-050').innerText = "+" + (activeMaxTens * 0.50).toFixed(2) + " MPa";
