@@ -1773,6 +1773,8 @@ currentDispUyMM = [];
 currentDispUzMM = [];
 currentReactions = null;
 clearReactionVisuals();
+var reactionSummary = document.getElementById('reaction-summary');
+if (reactionSummary) reactionSummary.style.display = 'none';
 if (mesh) {
 scene.remove(mesh);
 mesh.geometry.dispose();
