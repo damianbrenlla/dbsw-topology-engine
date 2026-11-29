@@ -89,6 +89,20 @@ class Domain3D:
         # Passive region mask: 1.0 = forced solid, 0.0 = forced void, -1.0 = free design space
         self.passive_mask = np.full((self.nx, self.ny, self.nz), -1.0)
 
+    def _protect_node(self, ix, iy, iz):
+        """Force every element sharing node (ix, iy, iz) to solid.
+
+        A node touches up to eight elements. Protecting only one of them
+        (as earlier versions did) biased the protected region towards +x/+y/+z
+        and let the optimiser remove material on the other side of a support
+        or load point.
+        """
+        for ex in (ix - 1, ix):
+            for ey in (iy - 1, iy):
+                for ez in (iz - 1, iz):
+                    if 0 <= ex < self.nx and 0 <= ey < self.ny and 0 <= ez < self.nz:
+                        self.passive_mask[ex, ey, ez] = 1.0
+
     def _get_node_grid(self):
         """Canonical 3D Node Grid in (nx+1, ny+1, nz+1) shape."""
         return np.arange(self.n_nodes).reshape((self.nx + 1, self.ny + 1, self.nz + 1))
@@ -126,10 +140,7 @@ class Domain3D:
                                 if "z" in dofs:
                                     self.fixed_dofs.append(3 * node + 2)
 
-                                ex = min(ix, self.nx - 1)
-                                ey = min(iy, self.ny - 1)
-                                ez = min(iz, self.nz - 1)
-                                self.passive_mask[ex, ey, ez] = 1.0
+                                self._protect_node(ix, iy, iz)
 
         self.fixed_dofs = list(set(self.fixed_dofs))
         if len(captured_nodes) == 0:
@@ -164,8 +175,7 @@ class Domain3D:
         if "z" in dofs:
             self.fixed_dofs.append(3 * node + 2)
 
-        ex, ey, ez = min(ix, self.nx - 1), min(iy, self.ny - 1), min(iz, self.nz - 1)
-        self.passive_mask[ex, ey, ez] = 1.0
+        self._protect_node(ix, iy, iz)
         self.fixed_dofs = list(set(self.fixed_dofs))
 
         # Actual restrained node location (snapped)
@@ -245,10 +255,7 @@ class Domain3D:
             if "z" in dofs:
                 self.fixed_dofs.append(3 * node + 2)
 
-            ex = min(ix, self.nx - 1)
-            ey = min(iy, self.ny - 1)
-            ez = min(iz, self.nz - 1)
-            self.passive_mask[ex, ey, ez] = 1.0
+            self._protect_node(ix, iy, iz)
 
         self.fixed_dofs = list(set(self.fixed_dofs))
 
@@ -285,10 +292,7 @@ class Domain3D:
         self.F[3 * node + 1] += force_xyz[1]
         self.F[3 * node + 2] += force_xyz[2]
 
-        ex = min(ix, self.nx - 1)
-        ey = min(iy, self.ny - 1)
-        ez = min(iz, self.nz - 1)
-        self.passive_mask[ex, ey, ez] = 1.0
+        self._protect_node(ix, iy, iz)
 
     def add_patch_load(self, x_bounds, y_bounds, z_bounds, total_load_xyz):
         """Distributes patch load uniformly across all nodes within bounding region.
@@ -328,7 +332,4 @@ class Domain3D:
             self.F[3 * node + 1] += load_per_node[1]
             self.F[3 * node + 2] += load_per_node[2]
 
-            ex = min(ix, self.nx - 1)
-            ey = min(iy, self.ny - 1)
-            ez = min(iz, self.nz - 1)
-            self.passive_mask[ex, ey, ez] = 1.0
+            self._protect_node(ix, iy, iz)

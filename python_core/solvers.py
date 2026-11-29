@@ -46,6 +46,13 @@ class TopologyOptimiser3DCompliance:
         self.x[solid_mask] = 1.0
         self.x[void_mask] = 0.001
 
+        # x is the PHYSICAL density used by FE analysis, stress recovery and
+        # rendering. x_design holds the optimiser's design variables; when
+        # density filtering / projection is used x = P(filter(x_design)).
+        self.x_design = self.x.copy()
+        self.history = {"compliance": [], "volume": [], "change": [], "grey_fraction": [],
+                        "penal": [], "beta": []}
+
         self.D_mat = self._build_constitutive_matrix()
         self.KE = self._build_element_stiffness()
 
@@ -105,7 +112,7 @@ class TopologyOptimiser3DCompliance:
                     J = dN_dxi.T @ node_coords
                     detJ = np.linalg.det(J)
                     invJ = np.linalg.inv(J)
-                    dN_dx = dN_dxi @ invJ
+                    dN_dx = dN_dxi @ invJ.T  # dN/dx_j = sum_i dN/dxi_i * dxi_i/dx_j
 
                     B = np.zeros((6, 24))
                     for i in range(8):
@@ -169,7 +176,7 @@ class TopologyOptimiser3DCompliance:
         dN_dxi_0 = self._get_shape_derivatives(0.0, 0.0, 0.0)
         J_0 = dN_dxi_0.T @ node_coords
         invJ_0 = np.linalg.inv(J_0)
-        dN_dx_0 = dN_dxi_0 @ invJ_0
+        dN_dx_0 = dN_dxi_0 @ invJ_0.T
 
         B_0 = np.zeros((6, 24))
         for i in range(8):
@@ -235,38 +242,99 @@ class TopologyOptimiser3DCompliance:
         self.jK = np.kron(edof_vec, np.ones((1, 24), dtype=int)).flatten()
 
     def _precompute_filter_kernel(self):
-        # Build an ellipsoid kernel in voxel units scaled to each axis's physical
-        # resolution, capped so thin dimensions never blur across the entire section.
-        char_spacing = float((self.domain.dx * self.domain.dy * self.domain.dz) ** (1.0 / 3.0))
-        r_vox = max(1.5, self.rmin_mm / char_spacing)
+        """Linear-hat filter kernel defined in PHYSICAL millimetres.
 
-        rx_vox = min(int(np.ceil(r_vox)), max(1, self.domain.nx // 3))
-        ry_vox = min(int(np.ceil(r_vox)), max(1, self.domain.ny // 3))
-        rz_vox = min(int(np.ceil(r_vox)), max(1, self.domain.nz // 3))
+        Each axis i uses radius R_i = max(rmin_mm, 1.5 * spacing_i), so the
+        requested radius is honoured wherever the mesh can resolve it, and a
+        coarse axis still reaches its nearest neighbour (otherwise the filter
+        would not act along that axis and checkerboards could form). The
+        kernel half-width in voxels is ceil(R_i / spacing_i) on each axis,
+        so refining the mesh does not change the physical filter radius.
+        """
+        spacing = np.array([self.domain.dx, self.domain.dy, self.domain.dz], dtype=float)
+        n_axis = np.array([self.domain.nx, self.domain.ny, self.domain.nz], dtype=int)
+        radii_mm = np.maximum(self.rmin_mm, 1.5 * spacing)
+        half = np.minimum(np.ceil(radii_mm / spacing - 1e-9).astype(int), n_axis)
+        half = np.maximum(half, 1)
+        self.filter_radii_mm = radii_mm
+        self.filter_half_widths_vox = half
 
         px, py, pz = np.meshgrid(
-            np.arange(-rx_vox, rx_vox + 1),
-            np.arange(-ry_vox, ry_vox + 1),
-            np.arange(-rz_vox, rz_vox + 1),
+            np.arange(-half[0], half[0] + 1) * spacing[0],
+            np.arange(-half[1], half[1] + 1) * spacing[1],
+            np.arange(-half[2], half[2] + 1) * spacing[2],
             indexing="ij",
         )
-
-        dist_vox = np.sqrt(
-            (px / max(rx_vox, 1)) ** 2 +
-            (py / max(ry_vox, 1)) ** 2 +
-            (pz / max(rz_vox, 1)) ** 2
-        )
-
-        self.filter_kernel = np.maximum(0.0, 1.0 - dist_vox)
+        dist = np.sqrt((px / radii_mm[0]) ** 2 + (py / radii_mm[1]) ** 2 + (pz / radii_mm[2]) ** 2)
+        self.filter_kernel = np.maximum(0.0, 1.0 - dist)
 
         ones_grid = np.ones((self.domain.nx, self.domain.ny, self.domain.nz))
         self.filter_Hsum = fftconvolve(ones_grid, self.filter_kernel, mode="same")
         self.filter_Hsum[self.filter_Hsum <= 0] = 1.0
 
+    # ------------------------------------------------------------------
+    # Density filter + Heaviside projection (drives the design to 0/1)
+    # ------------------------------------------------------------------
+    def filter_density(self, xd):
+        """Normalised linear density filter  xf = (K * xd) / (K * 1)."""
+        return fftconvolve(np.asarray(xd, dtype=float), self.filter_kernel, mode="same") / self.filter_Hsum
+
+    @staticmethod
+    def project(xf, beta, eta=0.5):
+        """Smoothed Heaviside projection. beta <= 0 returns xf unchanged."""
+        xf = np.asarray(xf, dtype=float)
+        if beta <= 1e-12:
+            return xf.copy()
+        tb = np.tanh(beta * eta)
+        return (tb + np.tanh(beta * (xf - eta))) / (tb + np.tanh(beta * (1.0 - eta)))
+
+    @staticmethod
+    def project_derivative(xf, beta, eta=0.5):
+        xf = np.asarray(xf, dtype=float)
+        if beta <= 1e-12:
+            return np.ones_like(xf)
+        tb = np.tanh(beta * eta)
+        return beta * (1.0 - np.tanh(beta * (xf - eta)) ** 2) / (tb + np.tanh(beta * (1.0 - eta)))
+
+    def _apply_passive(self, x):
+        x = np.array(x, dtype=float, copy=True)
+        x[self.domain.passive_mask == 1.0] = 1.0
+        x[self.domain.passive_mask == 0.0] = 0.001
+        return np.clip(x, 0.001, 1.0)
+
+    def physical_density(self, xd, beta=0.0):
+        """Design variables -> physical density (filter, projection, passive regions)."""
+        return self._apply_passive(self.project(self.filter_density(xd), beta))
+
+    def density_chain_rule(self, dfun_dx_phys, xd, beta=0.0):
+        """Back-propagate d(f)/d(x_physical) to d(f)/d(x_design)."""
+        dproj = self.project_derivative(self.filter_density(xd), beta)
+        g = np.asarray(dfun_dx_phys, dtype=float) * dproj / self.filter_Hsum
+        return fftconvolve(g, self.filter_kernel, mode="same")
+
     def filter_sensitivity(self, dc, x):
         numerator = fftconvolve(x * dc, self.filter_kernel, mode="same")
         denom = np.maximum(x, 1e-3) * self.filter_Hsum
         return numerator / denom
+
+    _MASS_CUT = 0.1
+
+    @classmethod
+    def _mass_factor(cls, x):
+        """Effective weight density: x above the cut, cubic Hermite blend below.
+
+        f(a)=a, f'(a)=1, f(0)=f'(0)=0 -> f = 2x^2/a - x^3/a^2 (C1 at x=a).
+        The previous x**2 branch jumped by 10x at x=0.1.
+        """
+        a = cls._MASS_CUT
+        x = np.asarray(x, dtype=float)
+        return np.where(x >= a, x, 2.0 * x * x / a - x ** 3 / (a * a))
+
+    @classmethod
+    def _mass_factor_derivative(cls, x):
+        a = cls._MASS_CUT
+        x = np.asarray(x, dtype=float)
+        return np.where(x >= a, 1.0, 4.0 * x / a - 3.0 * x * x / (a * a))
 
     def compute_self_weight_vector(self, x):
         ndof = self.domain.ndof
@@ -277,8 +345,8 @@ class TopologyOptimiser3DCompliance:
 
         vol_elem = self.domain.dx * self.domain.dy * self.domain.dz
         x_flat = x.flatten()
-        # Smooth density cutoff avoids parasitic gravity loads on near-void elements
-        mass_factor = np.where(x_flat > 0.1, x_flat, x_flat ** 2)
+        # C1-continuous cutoff avoids parasitic gravity loads on near-void elements
+        mass_factor = self._mass_factor(x_flat)
         elem_weight_n = self.domain.gamma_n_mm3 * vol_elem * mass_factor
         node_weight_n = elem_weight_n / 8.0
 
@@ -303,19 +371,27 @@ class TopologyOptimiser3DCompliance:
 
         if include_self_weight and self.domain.gamma_n_mm3 > 0.0:
             element_volume = self.domain.dx * self.domain.dy * self.domain.dz
-            dmass_dx = np.where(x_flat > 0.1, 1.0, 2.0 * x_flat)
+            dmass_dx = self._mass_factor_derivative(x_flat)
             nodal_dFz_dx = -self.domain.gamma_n_mm3 * element_volume * dmass_dx / 8.0
             dC_load = 2.0 * nodal_dFz_dx * np.sum(U_elem[:, 2::3], axis=1)
-            # Only penalize downward self-weight deflection (dC_load > 0); ignore upward
-            # ballast artifacts (dC_load < 0).
-            dC_load = np.maximum(dC_load, 0.0)
+            # Exact derivative of C = F(x)^T U(x). The previous version clamped
+            # negative values to zero, which made the gradient inconsistent with
+            # the objective (counterweight effects were silently ignored).
             dc = dc + dC_load
 
         return dc.reshape(x.shape)
 
-    def optimality_criteria_update(self, dc, move_limit=0.2, max_iterations=100):
-        """Bounded OC update with smooth positive-sensitivity handling and adaptive bracketing."""
-        x = np.asarray(self.x, dtype=float)
+    def optimality_criteria_update(self, dc, move_limit=0.2, max_iterations=100,
+                                   x=None, physical=None, dv=None):
+        """Bounded OC update with smooth positive-sensitivity handling and adaptive bracketing.
+
+        By default x is the density field itself and the volume constraint is
+        sum(x) <= volfrac * n. For filtered/projected designs pass the design
+        variables as x, a callable physical(x_design) -> physical density used
+        for the volume constraint, and dv = d(volume)/d(x_design).
+        """
+        x = np.asarray(self.x if x is None else x, dtype=float)
+        vol_of = (lambda z: float(np.sum(physical(z)))) if physical is not None else (lambda z: float(np.sum(z)))
         passive_solid = self.domain.passive_mask == 1.0
         passive_void = self.domain.passive_mask == 0.0
         free = ~(passive_solid | passive_void)
@@ -341,7 +417,18 @@ class TopologyOptimiser3DCompliance:
         lower[passive_solid] = upper[passive_solid] = 1.0
         lower[passive_void] = upper[passive_void] = 0.001
 
-        if float(np.sum(lower)) > target_volume + 1e-8:
+        if physical is not None:
+            # Move limits may make the lower bound infeasible for the volume
+            # constraint; shrink the lower bound toward the minimum density.
+            shrink = 1.0
+            for _ in range(60):
+                if vol_of(lower) <= target_volume + 1e-8:
+                    break
+                shrink *= 0.5
+                lower = 0.001 + (lower - 0.001) * 0.5
+                lower[passive_solid] = 1.0
+                lower[passive_void] = 0.001
+        elif float(np.sum(lower)) > target_volume + 1e-8:
             available = target_volume - fixed_volume - 1e-8 * max(1.0, target_volume)
             nfree = int(np.count_nonzero(free))
             if available < 0.001 * nfree - 1e-8:
@@ -363,6 +450,10 @@ class TopologyOptimiser3DCompliance:
             neg_dc,
             (scale_ref * 1e-3) / (1.0 + pos_dc / scale_ref),
         )
+        if dv is not None:
+            dv_arr = np.asarray(dv, dtype=float).reshape(x.shape)
+            dv_arr = np.maximum(dv_arr, 1e-6 * max(float(np.max(dv_arr)), 1e-30))
+            ratio_numerator = ratio_numerator / dv_arr
         ratio_numerator = np.maximum(ratio_numerator, 1e-30)
 
         def candidate_for(multiplier):
@@ -376,7 +467,7 @@ class TopologyOptimiser3DCompliance:
         multiplier_high = max(float(np.max(ratio_numerator)), 1.0)
         candidate = candidate_for(multiplier_high)
         for _ in range(200):
-            if float(np.sum(candidate)) <= target_volume:
+            if vol_of(candidate) <= target_volume:
                 break
             multiplier_high *= 2.0
             if not np.isfinite(multiplier_high):
@@ -389,7 +480,7 @@ class TopologyOptimiser3DCompliance:
         for _ in range(max(1, int(max_iterations))):
             mid = 0.5 * (multiplier_low + multiplier_high)
             candidate = candidate_for(mid)
-            if float(np.sum(candidate)) > target_volume:
+            if vol_of(candidate) > target_volume:
                 multiplier_low = mid
             else:
                 multiplier_high = mid
@@ -399,13 +490,13 @@ class TopologyOptimiser3DCompliance:
 
         best_feasible[passive_solid] = 1.0
         best_feasible[passive_void] = 0.001
-        if float(np.sum(best_feasible)) > target_volume + 1e-6:
+        if vol_of(best_feasible) > target_volume + 1e-6:
             raise RuntimeError("OC update remains infeasible after adaptive bracketing; check passive regions and the requested volume fraction.")
         return best_feasible
 
     @staticmethod
     def continuation_penalisation(iteration, total_iterations, penal_init, penal_final, penal_step):
-        """Ramp SIMP penalisation over the first 75% of iterations, holding penal_final for the rest."""
+        """Ramp SIMP penalisation over the first 85% of iterations, holding penal_final for the rest."""
         start = float(penal_init)
         finish = float(penal_final)
         step = float(penal_step)
@@ -419,7 +510,24 @@ class TopologyOptimiser3DCompliance:
         value = start + min(count, stage_index + smooth) * step
         return min(finish, value)
 
-    def combine_notension_sensitivity(self, compliance_sensitivity, notension_penalty, x):
+    @staticmethod
+    def continuation_beta(iteration, total_iterations, beta_final=8.0):
+        """Heaviside sharpness schedule: off for the first half, then 1, 2, 4, ... beta_final."""
+        total = max(int(total_iterations), 1)
+        frac = float(iteration) / total
+        stages = [0.0]
+        b = 1.0
+        while b < beta_final - 1e-9:
+            stages.append(b)
+            b *= 2.0
+        stages.append(float(beta_final))
+        start = 0.5
+        if frac < start or len(stages) == 1:
+            return 0.0
+        k = min(len(stages) - 2, int((frac - start) / (1.0 - start) * (len(stages) - 1)))
+        return stages[1 + k]
+
+    def combine_notension_sensitivity(self, compliance_sensitivity, notension_penalty, x, apply_filter=True):
         base = np.asarray(compliance_sensitivity, dtype=float)
         penalty = np.asarray(notension_penalty, dtype=float)
         density = np.asarray(x, dtype=float)
@@ -438,6 +546,8 @@ class TopologyOptimiser3DCompliance:
         dimensionless_penalty = np.maximum(penalty, 0.0) / modulus_scale
         penalty_factor = 1.0 / (1.0 + dimensionless_penalty)
         combined = base * penalty_factor
+        if not apply_filter:
+            return combined
         return self.filter_sensitivity(combined, density)
 
     def compute_notension_penalty(self, U):
@@ -538,6 +648,84 @@ class TopologyOptimiser3DCompliance:
 
         U[free] = u_free
         return U, K, free
+
+    def initialise_design(self, x0):
+        """Set design variables (and the matching physical density) to x0, no projection."""
+        x0 = np.asarray(x0, dtype=float)
+        self.x_design = self._apply_passive(x0)
+        self.x = self.physical_density(self.x_design, 0.0)
+        self.history = {k: [] for k in self.history}
+
+    def optimisation_step(self, iteration, total_iterations, penal_init, penal_final,
+                          penal_step, include_self_weight=False, move_limit=0.2,
+                          beta_final=8.0):
+        """One SIMP iteration with density filter + Heaviside projection.
+
+        Returns a dict with the compliance of the design that was analysed,
+        the physical volume fraction after the update, the max design change
+        and the grey-element fraction, and appends them to self.history.
+        """
+        self.penal_k = self.continuation_penalisation(
+            iteration, total_iterations, penal_init, penal_final, penal_step)
+        beta = self.continuation_beta(iteration, total_iterations, beta_final)
+
+        # Sharper projection makes the response more nonlinear: tighten the
+        # OC move limit so the update does not oscillate between 0 and 1.
+        move_limit = float(move_limit) * (1.0 if beta <= 0 else 1.0 / (1.0 + 0.5 * beta))
+
+        xd = self.x_design
+        self.x = self.physical_density(xd, beta)
+        U, _, _ = self.assemble_and_solve_static(self.x, include_self_weight=include_self_weight)
+        F = self.domain.F.copy()
+        if include_self_weight:
+            F = F + self.compute_self_weight_vector(self.x)
+        compliance = float(F @ U)
+
+        dc = self.compute_compliance_sensitivity(U, self.x, include_self_weight=include_self_weight)
+        notension = self.domain.material_type in ("concrete", "masonry", "stone") and self.notension_weight > 0.0
+        if notension:
+            dc = self.combine_notension_sensitivity(
+                dc, self.compute_notension_penalty(U), self.x, apply_filter=False)
+        dc_design = self.density_chain_rule(dc, xd, beta)
+        dv = self.density_chain_rule(np.ones_like(xd), xd, beta)
+
+        xd_new = self.optimality_criteria_update(
+            dc_design, move_limit=move_limit, x=xd,
+            physical=lambda z: self.physical_density(z, beta), dv=dv)
+        change = float(np.max(np.abs(xd_new - xd)))
+        self.x_design = xd_new
+        self.x = self.physical_density(xd_new, beta)
+
+        rec = {
+            "compliance": compliance, "volume": float(np.mean(self.x)), "change": change,
+            "grey_fraction": float(np.mean((self.x > 0.1) & (self.x < 0.9))),
+            "penal": float(self.penal_k), "beta": float(beta),
+        }
+        for k, v in rec.items():
+            self.history[k].append(v)
+        return rec
+
+    def thresholded_compliance(self, threshold=0.5, include_self_weight=False):
+        """Compliance of the 0/1 design obtained by thresholding self.x.
+
+        Returns (compliance or None if the thresholded structure is
+        disconnected/unstable, volume fraction). This is the quantity that
+        corresponds to the geometry a user actually sees.
+        """
+        xb = np.where(self.x >= threshold, 1.0, 0.001)
+        xb[self.domain.passive_mask == 1.0] = 1.0
+        saved = self.penal_k
+        try:
+            self.penal_k = 3.0
+            U, _, _ = self.assemble_and_solve_static(xb, include_self_weight=include_self_weight)
+            F = self.domain.F.copy()
+            if include_self_weight:
+                F = F + self.compute_self_weight_vector(xb)
+            return float(F @ U), float(np.mean(self.x >= threshold))
+        except RuntimeError:
+            return None, float(np.mean(self.x >= threshold))
+        finally:
+            self.penal_k = saved
 
     def compute_reactions(self, U, K, x=None, include_self_weight=False):
         U = np.asarray(U, dtype=float)
