@@ -492,6 +492,8 @@ class TopologyOptimiser3DCompliance:
             F = F + self.compute_self_weight_vector(x)
 
         fixed = np.unique(self.domain.fixed_dofs).astype(int)
+        if fixed.size == 0:
+            raise RuntimeError("Static analysis has no restrained degrees of freedom; define supports before solving.")
         if np.any(fixed < 0) or np.any(fixed >= ndof):
             raise ValueError("Support definition contains an invalid degree of freedom.")
         free = np.setdiff1d(np.arange(ndof), fixed)
