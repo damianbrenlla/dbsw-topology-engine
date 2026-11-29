@@ -109,7 +109,7 @@ class FilterAndProjectionTests(unittest.TestCase):
         xd = rng.uniform(0.2, 0.8, (6, 2, 4))
         w = rng.normal(size=xd.shape)
         for beta in (0.0, 2.0, 8.0):
-            f = lambda z: float(np.sum(w * o.project(o.filter_density(z), beta)))
+            f = lambda z: float(np.sum(w * o.physical_density(z, beta)))
             g = o.density_chain_rule(w, xd, beta)
             for idx in [(0, 0, 0), (3, 1, 2), (5, 1, 3)]:
                 h = 1e-6
@@ -117,6 +117,32 @@ class FilterAndProjectionTests(unittest.TestCase):
                 zp[idx] += h
                 zm[idx] -= h
                 self.assertAlmostEqual((f(zp) - f(zm)) / (2 * h), g[idx], delta=1e-5 * max(1.0, abs(g[idx])))
+
+    def test_chain_rule_is_exact_with_passive_regions(self):
+        # Full mapping design -> physical density INCLUDING the passive override.
+        o = TopologyOptimiser3DCompliance(self.domain, volfrac=0.5, rmin_mm=120.0)
+        self.assertGreater(int(np.count_nonzero(self.domain.passive_mask == 1.0)), 0)
+        rng = np.random.default_rng(3)
+        xd = rng.uniform(0.2, 0.8, (6, 2, 4))
+        w = rng.normal(size=xd.shape)
+        for beta in (0.0, 4.0):
+            f = lambda z: float(np.sum(w * o.physical_density(z, beta)))
+            g = o.density_chain_rule(w, xd, beta)
+            for idx in np.ndindex(xd.shape):
+                h = 1e-6
+                zp, zm = xd.copy(), xd.copy()
+                zp[idx] += h
+                zm[idx] -= h
+                self.assertAlmostEqual((f(zp) - f(zm)) / (2 * h), g[idx], delta=1e-6)
+            # passive physical cells are constants -> volume gradient has no passive contribution
+            dv = o.density_chain_rule(np.ones_like(xd), xd, beta)
+            fv = lambda z: float(np.sum(o.physical_density(z, beta)))
+            idx = (0, 0, 0)
+            h = 1e-6
+            zp, zm = xd.copy(), xd.copy()
+            zp[idx] += h
+            zm[idx] -= h
+            self.assertAlmostEqual((fv(zp) - fv(zm)) / (2 * h), dv[idx], delta=1e-6)
 
     def test_oc_with_projection_meets_physical_volume(self):
         o = TopologyOptimiser3DCompliance(self.domain, volfrac=0.4, rmin_mm=120.0)
@@ -185,6 +211,59 @@ class OptimiserConvergenceTests(unittest.TestCase):
         self.assertTrue(comp is None or (np.isfinite(comp) and comp > 0.0))
         self.assertGreater(vol, 0.0)
         self.assertEqual(len(o.history["compliance"]), total)
+
+
+class CantileverBenchmarkTests(unittest.TestCase):
+    """Reproducible benchmark: 6000x300x600 mm steel cantilever, 10 kN tip load,
+    35% volume, 24x6x8 mesh, 100 iterations (about 30 s)."""
+
+    @classmethod
+    def setUpClass(cls):
+        from scipy.ndimage import label
+        d = Domain3D(Lx=6000.0, Ly=300.0, Lz=600.0, nx=24, ny=6, nz=8)
+        d.add_support_box([0, 0], [0, 300], [0, 600])
+        d.add_point_load([6000, 150, 300], [0, 0, -1.0e4])
+        o = TopologyOptimiser3DCompliance(d, volfrac=0.35, penal_k=1.0, rmin_mm=150.0)
+        passive = d.passive_mask == 1.0
+        x0 = np.full(passive.shape, (0.35 * d.n_elems - passive.sum()) / (~passive).sum())
+        x0[passive] = 1.0
+        o.initialise_design(x0)
+        total = 100
+        for i in range(total):
+            o.optimisation_step(i, total, 1.0, 3.0, 0.5)
+        cls.o, cls.d = o, d
+        cls.iso = isosurface.display_iso_level(o.x, 0.35)
+        cls.solid = o.x >= cls.iso
+        # Hex8 elements transmit force through shared nodes, so edge/corner contact
+        # counts as connected: use full 26-neighbour connectivity.
+        cls.labels, cls.n_components = label(cls.solid, structure=np.ones((3, 3, 3)))
+        cls.compliance_thr, cls.vol_thr = o.thresholded_compliance(cls.iso)
+        solid_o = TopologyOptimiser3DCompliance(d, volfrac=1.0, penal_k=1.0)
+        U, _, _ = solid_o.assemble_and_solve_static(np.ones(passive.shape))
+        cls.compliance_solid = float(d.F @ U)
+
+    def test_volume_is_held(self):
+        self.assertAlmostEqual(float(np.mean(self.o.x)), 0.35, delta=1e-3)
+        self.assertAlmostEqual(self.vol_thr, 0.35, delta=0.02)
+
+    def test_thresholded_design_is_connected_support_to_load(self):
+        counts = np.bincount(self.labels.ravel())[1:]
+        self.assertGreaterEqual(counts.max() / self.solid.sum(), 0.95)
+        main = 1 + int(np.argmax(counts))
+        self.assertTrue(np.any(self.labels[0] == main), "main component must touch the support face")
+        load_el = (23, 2, 3)  # element next to the tip load node
+        self.assertTrue(self.labels[load_el] == main or self.labels[23, 3, 4] == main)
+        self.assertIsNotNone(self.compliance_thr)
+
+    def test_compliance_is_sensible(self):
+        graded = self.o.history["compliance"][-1]
+        self.assertLess(graded / self.compliance_solid, 3.0)      # 35% volume
+        self.assertLess(self.compliance_thr / graded, 2.0)        # 0/1 design close to analysed design
+        self.assertLess(self.o.history["compliance"][-1], 2.0 * min(self.o.history["compliance"]))
+
+    def test_design_is_mostly_binary_and_settling(self):
+        self.assertLess(self.o.history["grey_fraction"][-1], 0.35)
+        self.assertLess(max(self.o.history["change"][-5:]), 0.1)
 
 
 if __name__ == "__main__":
