@@ -107,7 +107,7 @@ class AdditionalAuditRegressionTests(unittest.TestCase):
         domain = make_domain()
         domain.add_point_load([600.0, 100.0, 100.0], [1000.0, 0.0, 0.0])
         opt = TopologyOptimiser3DCompliance(domain, volfrac=1.0, penal_k=1.0, rmin_mm=200.0)
-        with self.assertRaisesRegex(RuntimeError, "failed|non-positive|equilibrium"):
+        with self.assertRaisesRegex(RuntimeError, "no restrained|failed|non-positive|equilibrium"):
             opt.assemble_and_solve_static(np.ones((domain.nx, domain.ny, domain.nz)))
 
 
