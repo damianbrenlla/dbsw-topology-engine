@@ -557,9 +557,11 @@ These control the SIMP continuation schedule, filter size, update aggressiveness
 <div class="section-header">Visualization Render Mode</div>
 <div class="control-group">
 <select id="render_mode" onchange="toggleRenderModeUI(); reRenderMesh();">
+<option value="grey" selected>Monochrome Studio Grey (50%)</option>
+<option value="deflection_x">Displacement Map Ux (mm)</option>
+<option value="deflection_y">Displacement Map Uy (mm)</option>
+<option value="deflection_z">Displacement Map Uz (mm)</option>
 <option value="ec3_stress">Stress Map (+Tension / -Compression)</option>
-<option value="grey">Monochrome Studio Grey (50%)</option>
-<option value="deflection">Displacement Map (Deflection mm)</option>
 </select>
 </div>
 <div id="stress_thresholds_div" class="control-group" style="margin-top: 4px; display: none;">
@@ -668,9 +670,10 @@ var reactionArrows = [];
 var reactionLabels = [];
 var currentReactions = null;
 var currentVertices = [], currentFaces = [], currentStressesMPa = [], currentDeflectionsMM = [];
+var currentDispUxMM = [], currentDispUyMM = [], currentDispUzMM = [];
 var currentSigmaMaxTens = 1.0;
 var currentSigmaMaxComp = -1.0;
-var currentUMax = 1.0, currentFk = 30.0;
+var currentUMax = 1.0, currentUMaxX = 1.0, currentUMaxY = 1.0, currentUMaxZ = 1.0, currentFk = 30.0;
 var worker = null;
 var engineReady = false;
 
@@ -1482,9 +1485,15 @@ currentVertices = data.data.vertices;
 currentFaces = data.data.faces;
 currentStressesMPa = data.data.stresses_mpa;
 currentDeflectionsMM = data.data.deflections_mm || [];
+currentDispUxMM = data.data.deflections_ux_mm || [];
+currentDispUyMM = data.data.deflections_uy_mm || [];
+currentDispUzMM = data.data.deflections_uz_mm || [];
 currentSigmaMaxTens = data.data.sigma_max_tens != null ? data.data.sigma_max_tens : Math.max(0.0, ...currentStressesMPa);
 currentSigmaMaxComp = data.data.sigma_max_comp != null ? data.data.sigma_max_comp : Math.min(0.0, ...currentStressesMPa);
-currentUMax = data.data.u_max;
+currentUMax = data.data.u_max || 0;
+currentUMaxX = data.data.u_max_x != null ? data.data.u_max_x : (currentDispUxMM.length ? Math.max(...currentDispUxMM.map(Math.abs)) : 0);
+currentUMaxY = data.data.u_max_y != null ? data.data.u_max_y : (currentDispUyMM.length ? Math.max(...currentDispUyMM.map(Math.abs)) : 0);
+currentUMaxZ = data.data.u_max_z != null ? data.data.u_max_z : (currentDispUzMM.length ? Math.max(...currentDispUzMM.map(Math.abs)) : 0);
 currentFk = data.data.f_k || 30.0;
 currentReactions = data.data.reactions || null;
 
@@ -1494,9 +1503,15 @@ vertices: currentVertices.slice(),
 faces: currentFaces.slice(),
 stresses: currentStressesMPa.slice(),
 deflections: currentDeflectionsMM.slice(),
+dispUx: currentDispUxMM.slice(),
+dispUy: currentDispUyMM.slice(),
+dispUz: currentDispUzMM.slice(),
 sigmaMaxTens: currentSigmaMaxTens,
 sigmaMaxComp: currentSigmaMaxComp,
-uMax: currentUMax
+uMax: currentUMax,
+uMaxX: currentUMaxX,
+uMaxY: currentUMaxY,
+uMaxZ: currentUMaxZ
 };
 densityHistoryFrames = data.data.density_history_frames || 0;
 evoFrameCache = {};
@@ -1678,6 +1693,9 @@ currentVertices = fr.vertices;
 currentFaces = fr.faces;
 currentStressesMPa = [];
 currentDeflectionsMM = [];
+currentDispUxMM = [];
+currentDispUyMM = [];
+currentDispUzMM = [];
 evoIsIntermediate = true;
 // Force monochrome for intermediate frames
 var prevMode = document.getElementById('render_mode').value;
@@ -1692,10 +1710,16 @@ if (!evoFinalFrame) return;
 currentVertices = evoFinalFrame.vertices;
 currentFaces = evoFinalFrame.faces;
 currentStressesMPa = evoFinalFrame.stresses;
-currentDeflectionsMM = evoFinalFrame.deflections;
+currentDeflectionsMM = evoFinalFrame.deflections || [];
+currentDispUxMM = evoFinalFrame.dispUx || [];
+currentDispUyMM = evoFinalFrame.dispUy || [];
+currentDispUzMM = evoFinalFrame.dispUz || [];
 currentSigmaMaxTens = evoFinalFrame.sigmaMaxTens;
 currentSigmaMaxComp = evoFinalFrame.sigmaMaxComp;
 currentUMax = evoFinalFrame.uMax;
+currentUMaxX = evoFinalFrame.uMaxX != null ? evoFinalFrame.uMaxX : currentUMax;
+currentUMaxY = evoFinalFrame.uMaxY != null ? evoFinalFrame.uMaxY : currentUMax;
+currentUMaxZ = evoFinalFrame.uMaxZ != null ? evoFinalFrame.uMaxZ : currentUMax;
 evoIsIntermediate = false;
 toggleRenderModeUI();
 reRenderMesh();
@@ -1738,6 +1762,9 @@ currentVertices = [];
 currentFaces = [];
 currentStressesMPa = [];
 currentDeflectionsMM = [];
+currentDispUxMM = [];
+currentDispUyMM = [];
+currentDispUzMM = [];
 currentReactions = null;
 clearReactionVisuals();
 if (mesh) {
@@ -1914,14 +1941,33 @@ function formatMM(val) {
 return format2DP(val) + " mm";
 }
 
-function updateLegendLabels(isDeflectionMode) {
+function isDisplacementMode(mode) {
+return mode === 'deflection_x' || mode === 'deflection_y' || mode === 'deflection_z';
+}
+
+function getDisplacementField(mode) {
+if (mode === 'deflection_x') {
+return { values: currentDispUxMM, maxAbs: currentUMaxX || 0, axis: 'Ux' };
+}
+if (mode === 'deflection_y') {
+return { values: currentDispUyMM, maxAbs: currentUMaxY || 0, axis: 'Uy' };
+}
+if (mode === 'deflection_z') {
+return { values: currentDispUzMM, maxAbs: currentUMaxZ || 0, axis: 'Uz' };
+}
+return { values: [], maxAbs: 0, axis: '' };
+}
+
+function updateLegendLabels(mode) {
 var legendTitle = document.getElementById('legend-title');
-if (isDeflectionMode) {
-legendTitle.innerText = "Displacement Map (mm)";
-document.getElementById('lbl-100').innerText = formatMM(currentUMax) + " (Max Uz)";
-document.getElementById('lbl-075').innerText = formatMM(currentUMax * 0.75);
-document.getElementById('lbl-050').innerText = formatMM(currentUMax * 0.50);
-document.getElementById('lbl-025').innerText = formatMM(currentUMax * 0.25);
+if (isDisplacementMode(mode)) {
+var field = getDisplacementField(mode);
+var uMax = field.maxAbs || 0;
+legendTitle.innerText = "Displacement Map " + field.axis + " (mm)";
+document.getElementById('lbl-100').innerText = formatMM(uMax) + " (Max |" + field.axis + "|)";
+document.getElementById('lbl-075').innerText = formatMM(uMax * 0.75);
+document.getElementById('lbl-050').innerText = formatMM(uMax * 0.50);
+document.getElementById('lbl-025').innerText = formatMM(uMax * 0.25);
 document.getElementById('lbl-000').innerText = "0.00 mm";
 } else {
 var activeMaxComp = -Math.abs(parseFloat(document.getElementById('stress_comp_slider').value) || Math.abs(currentSigmaMaxComp));
@@ -1938,12 +1984,12 @@ document.getElementById('lbl-000').innerText = formatMPa(activeMaxComp);
 function reRenderMesh() {
 var legend = document.getElementById('legend');
 var mode = document.getElementById('render_mode').value;
-var isDeflectionMode = (mode === 'deflection');
+var dispMode = isDisplacementMode(mode);
 if (!currentVertices.length || !currentFaces.length) return;
 setVoidGizmosVisible(false);
 setBoundaryGizmosVisible(true);
-if (mode === 'ec3_stress' || mode === 'deflection') {
-updateLegendLabels(isDeflectionMode);
+if (mode === 'ec3_stress' || dispMode) {
+updateLegendLabels(mode);
 legend.style.display = 'flex';
 } else {
 legend.style.display = 'none';
@@ -1985,13 +2031,16 @@ c.setHSL(h, 0.85, 0.45);
 return c;
 };
 
-var activeFieldArray = isDeflectionMode ? currentDeflectionsMM : currentStressesMPa;
+var dispField = dispMode ? getDisplacementField(mode) : null;
+var activeFieldArray = dispMode ? (dispField.values || []) : currentStressesMPa;
+var activeDispMax = dispMode ? (dispField.maxAbs || 0) : 0;
 var hasFieldData = activeFieldArray && activeFieldArray.length === currentVertices.length;
 currentVertices.forEach(function(p, i) {
 positions.set([p[0], p[2], p[1]], i * 3);
-if (hasFieldData && (mode === 'ec3_stress' || isDeflectionMode)) {
+if (hasFieldData && (mode === 'ec3_stress' || dispMode)) {
 var value = activeFieldArray[i] || 0.0;
-var c = isDeflectionMode ? colorScaleUnsigned(value, currentUMax) :
+// Displacement maps use absolute component so colour is intensity of movement (stable, avoids sign-flip artefacts).
+var c = dispMode ? colorScaleUnsigned(Math.abs(value), activeDispMax) :
 colorScaleSignedAsymmetric(value, activeMaxTens, activeMaxComp);
 colors.set([c.r, c.g, c.b], i * 3);
 }
@@ -2004,7 +2053,7 @@ geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
 geometry.setIndex(new THREE.BufferAttribute(indices, 1));
 geometry.computeVertexNormals();
 geometry.computeBoundingSphere();
-var mapped = hasFieldData && (mode === 'ec3_stress' || isDeflectionMode);
+var mapped = hasFieldData && (mode === 'ec3_stress' || dispMode);
 if (mapped) geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
 var material = new THREE.MeshPhysicalMaterial({
 color: mapped ? 0xffffff : 0x808080,
