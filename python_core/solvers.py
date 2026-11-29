@@ -318,6 +318,16 @@ class TopologyOptimiser3DCompliance:
         if not np.any(free):
             return x.copy()
 
+        # At a requested volume fraction of 1.0, every designable element
+        # must remain solid. Do not let the OC multiplier/bisection treat the
+        # volume constraint as merely an upper bound and erode material.
+        # Explicit passive void regions remain void by definition.
+        if self.volfrac >= 1.0 - 1e-12:
+            x[free] = 1.0
+            x[passive_solid] = 1.0
+            x[passive_void] = 0.001
+            return x
+
         move = float(move_limit)
         if not np.isfinite(move) or not (0.0 < move <= 1.0):
             raise ValueError("OC move limit must be greater than 0 and no greater than 1.")
